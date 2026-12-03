@@ -198,3 +198,22 @@ def test_failed_build_leaves_the_serving_table_alone(refresh, monkeypatch):
     assert r["built"] is False
     assert len(ran) == 1 and "DROP" not in ran[0] and "entity_context_2026_08_05_v" in ran[0]
     assert dropped and dropped[0].startswith("entity_context_2026_08_05_v"), "the half-built table is cleaned up"
+
+
+def test_a_raw_log_that_owns_the_stable_name_is_reported_not_built_over(refresh, monkeypatch):
+    mod = type("M", (), {"table_name": staticmethod(lambda d: "asset_classification_2026_04_21"),
+                         "build_ctas": staticmethod(lambda db, d, cat: "CREATE TABLE x AS SELECT 1")})
+    monkeypatch.setattr(refresh, "_catalog_columns", lambda: {"asset_classification": {"ip", "dt"}})
+    ran = []
+    monkeypatch.setattr(refresh, "run_athena_query", lambda *a, **k: ran.append(a) or ("i", "SUCCEEDED", None))
+    r = refresh._build_versioned(mod, "asset_classification", "2026-04-21")
+    assert r["built"] is False and r["reason"].startswith("name_collision_with_raw_log") and not ran
+
+
+def test_markers_are_cleared_after_a_cycle():
+    s3 = FakeS3()
+    for lt in ("conn", "dns", "ssl"):
+        c.write_marker(s3, B, P, "r5", lt, "done")
+    c.write_marker(s3, B, P, "r6", "conn", "done")
+    assert c.clear_markers(s3, B, P, "r5") == 3
+    assert [k for k in s3.objs if "/run/r5/" in k] == [] and any("/run/r6/" in k for k in s3.objs)

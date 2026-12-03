@@ -664,6 +664,12 @@ def _build_versioned(module, label, date_str, timeout=600):
     """
     t0 = time.time()
     catalog = _catalog_columns()
+    # _catalog_columns() skips views, so a hit here is a REAL table of that name. Some sensor
+    # versions emit a raw Zeek log called `asset_classification`; it then owns the name and
+    # the stable view cannot be created. Say so instead of failing three queries later.
+    if label in catalog:
+        print(f"{label}: a raw table named {label} already owns the stable name; skipping")
+        return {'built': False, 'reason': f'name_collision_with_raw_log:{label}'}
     base = module.table_name(date_str)
     ddl = module.build_ctas(GLUE_DATABASE, date_str, catalog)
     if not ddl:
@@ -800,6 +806,11 @@ def _dispatch_locked(date_str, context, started):
         builds={k: {kk: v.get(kk) for kk in ('built', 'seconds', 'table', 'reason') if kk in v}
                 for k, v in builds.items()},
         pending=waited['pending'], started=started)
+
+    try:
+        build_ctl.clear_markers(s3, S3_PARQUET_BUCKET, CTL_BASE, run_id)
+    except Exception as e:  # noqa: BLE001 - bookkeeping must never fail a cycle
+        print(f"  could not clear run markers: {e}")
 
     result = {
         'date': date_str,

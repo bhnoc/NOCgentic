@@ -133,6 +133,24 @@ def wait_for_markers(s3, bucket, prefix, run_id, expected: set, deadline: float,
         sleep(poll_s)
 
 
+def clear_markers(s3, bucket, prefix, run_id) -> int:
+    """Delete a finished run's markers. One cycle writes ~55 of them; at 96 cycles a day that is
+    5,000 objects a day of pure bookkeeping if left."""
+    pref = f"{prefix.rstrip('/')}/{CTL_PREFIX}/run/{run_id}/"
+    n, tok = 0, None
+    while True:
+        kw = {"Bucket": bucket, "Prefix": pref}
+        if tok:
+            kw["ContinuationToken"] = tok
+        r = s3.list_objects_v2(**kw)
+        for o in r.get("Contents", []):
+            s3.delete_object(Bucket=bucket, Key=o["Key"])
+            n += 1
+        if not r.get("IsTruncated"):
+            return n
+        tok = r.get("NextContinuationToken")
+
+
 # ── versioned derived tables ─────────────────────────────────────────────────
 
 def versioned_name(base: str, version: int) -> str:
