@@ -49,6 +49,7 @@ echo "$SCRIPT" | ops/ssm-run.sh -                     # script from stdin
 | Gemini model swap, the `thinkingBudget=0` trap, AQLight | `references/llm-providers.md` |
 | Athena tables, partitions, views, time columns | `references/athena-data-layout.md` |
 | Smoke-test the chat/alerts API from the box | `references/smoke-tests.md` |
+| **LLM path: Aperture, the model variable, tailnet join, rollback** | `references/aperture.md` |
 | Re-brand / re-point for the next show (`EVENT_EDITION`, Athena DB) | `../deploy/references/event-edition.md` |
 
 ## The box at a glance
@@ -80,6 +81,8 @@ echo "$SCRIPT" | ops/ssm-run.sh -                     # script from stdin
 4. **Never `pkill -f "python.*app.py"` on this box.** `audit-monitor`'s main process is
    `python app.py`, and so is PostCog's. Target containers via `docker`, not process name.
 5. **No inbound 22.** If a doc or script tells you to SSH, it is stale; use `ssm-run.sh`.
+6. **The LLM is Aperture and needs the tailnet.** After any stop/start, `tailscale-join.service`
+   rejoins by itself. A box on the wrong instance profile cannot join (`references/aperture.md`).
 
 ## Deploy a change
 
@@ -151,6 +154,7 @@ ops/ssm-run.sh 'curl -sk -o /dev/null -w "HTTP %{http_code}\n" https://127.0.0.1
 | Unreachable from outside, 200 on localhost | SG does not allow your IP | add IP to the SG (`access-and-show-day.md`) |
 | Browser cert error / expired | Cert lapsed (box was off) | `references/tls-cert.md` |
 | Agents error on Athena/S3 | Expired temp creds in `.env.s3` | refresh creds + `up -d` |
+| Every answer: "issue calling the model" | Tailnet not joined, or no Aperture peer | `references/aperture.md` |
 | Agents query the wrong show's data | `.env.s3` still has the previous show's Athena DB/workgroup | `../deploy/references/event-edition.md` |
 | One agent 502 via nginx | That container down/crashed | `ps`, `logs <svc>`, `restart <svc>` |
 | `InsufficientInstanceCapacity` on start | No GPU capacity in the AZ | `references/instance-lifecycle.md` |

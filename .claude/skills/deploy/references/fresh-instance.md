@@ -24,8 +24,10 @@ never hits GPU capacity errors. Keep a GPU type only if something else on the bo
 (`local-llm-gpu.md`). Ubuntu LTS AMI.
 
 - Tag it `Name=nocgentic`: `ops/ssm-run.sh` and the docs find the box by that tag.
-- Instance profile: Athena/Glue/S3 access for the show's database and bucket, **plus
-  `AmazonSSMManagedInstanceCore`** (without it SSM cannot reach the box and there is no other way in).
+- Instance profile: use the one **Tailscale trusts** (`tailscale-outbound-federation`, shared, owned
+  by IT) so the box can join the tailnet for Aperture. It must carry Athena/Glue/S3 for the show's
+  database and bucket, the trace/issue-report S3 write, **and `AmazonSSMManagedInstanceCore`**
+  (without it SSM cannot reach the box and there is no other way in). See `../../ops/references/aperture.md`.
 - Security group: **443 from the allow-list, 80 open** (redirect + ACME fallback). **No port 22.**
 - A public IPv4 (auto-assign). No Elastic IP: `cf-dns-update` keeps DNS right (`../../ops/references/dns-autoupdate.md`).
 - No key pair at all.
@@ -52,8 +54,9 @@ If the box also hosts the CI runner it needs `python3-venv` and Node/npm (`ci-wi
 - Register the self-hosted runner (label `nocgentic`; steps in `ci-wiring.md`), then run the
   `deploy` workflow (`workflow_dispatch`): it rsyncs the repo to `/opt/nocgentic/app`. It will
   refuse to deploy until `.env.s3` exists, so create that first.
-- Create `/opt/nocgentic/app/.env.s3` (mode 600, **not in git**, never printed) with: LLM keys
-  (`GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `LLM_PROVIDER`, `GEMINI_MODEL`), `S3_*`, `ATHENA_*`,
+- Create `/opt/nocgentic/app/.env.s3` (mode 600, **not in git**, never printed) with: `LLM_PROVIDER=aperture`
+  and `APERTURE_MODEL` (no LLM key needed; `GEMINI_API_KEY` / `OPENROUTER_API_KEY` only if you choose those
+  providers), `S3_*`, `ATHENA_*`,
   OTEL settings, `THOUSANDEYES_BEARER_TOKEN`, `AUDIT_*`, `ADMIN_BEARER_TOKEN`,
   `ALLOWED_ORIGIN` (`https://<fqdn>`, or the UI shows RECONNECT) and `TRACE_S3_*` (`ci-wiring.md`),
   plus `EVENT_EDITION` and the show's Athena DB (`event-edition.md`). Write it with a heredoc
@@ -86,6 +89,16 @@ ops/ssm-run.sh 'bash /opt/nocgentic/app/ops/dns/install.sh'
 ```
 
 It creates the A record on its first run and keeps it current at every boot. No manual DNS step.
+
+## 4b. Join the tailnet (Aperture)
+
+```bash
+ops/ssm-run.sh 'cd /opt/nocgentic/app && TS_CLIENT_ID=<id> TS_TAG=<tag> bash ops/tailscale/install.sh'
+```
+
+Values per AWS account are in the `aperture-aws` skill's tenant table. Needs the trusted instance
+profile above; otherwise 403. Verify `getent hosts <aperture host>`. Details and troubleshooting:
+`../../ops/references/aperture.md`.
 
 ## 5. Bring up the stack
 
