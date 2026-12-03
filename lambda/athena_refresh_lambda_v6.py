@@ -789,6 +789,12 @@ def _dispatch_locked(date_str, context, started):
     if waited['pending']:
         print(f"workers still running at the build point: {waited['pending']}")
 
+    # Read the watermarks BEFORE building, not after. data_through is a promise that every conn
+    # row at or below it is inside the derived tables; a straggler worker that advances the
+    # watermark during the build would make the published cut-off newer than what was built, and
+    # readers starting their live tail there would silently drop those rows.
+    watermarks_at_build = _watermarks_for(date_str, {lt.replace('-', '_') for lt in log_types} | log_types)
+
     # Rebuild AFTER table creation so a brand-new log type is already in the catalog.
     views = rebuild_derived_views()
     assets = rebuild_asset_classification(date_str)
@@ -802,7 +808,7 @@ def _dispatch_locked(date_str, context, started):
     builds = {'asset_classification': assets, 'entity_context': entities, 'device_links': links}
     meta = build_ctl.write_meta(
         s3, S3_PARQUET_BUCKET, CTL_BASE, date_str,
-        watermarks=_watermarks_for(date_str, {lt.replace('-', '_') for lt in log_types} | log_types),
+        watermarks=watermarks_at_build,
         builds={k: {kk: v.get(kk) for kk in ('built', 'seconds', 'table', 'reason') if kk in v}
                 for k, v in builds.items()},
         pending=waited['pending'], started=started)

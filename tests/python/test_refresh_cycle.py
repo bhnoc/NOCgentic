@@ -218,3 +218,11 @@ def test_markers_are_cleared_after_a_cycle():
     c.write_marker(s3, B, P, "r6", "conn", "done")
     assert c.clear_markers(s3, B, P, "r5") == 3
     assert [k for k in s3.objs if "/run/r5/" in k] == [] and any("/run/r6/" in k for k in s3.objs)
+
+
+def test_data_through_is_read_before_the_derived_builds_not_after(refresh):
+    import inspect
+    body = inspect.getsource(refresh._dispatch_locked)
+    assert body.index("watermarks_at_build = ") < body.index("rebuild_derived_views()") \
+        < body.index("write_meta("), "the cut-off must be captured before the builds start"
+    assert "watermarks=watermarks_at_build" in body
