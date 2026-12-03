@@ -1,0 +1,14 @@
+[Unit]
+Description=Point ng.bhnoc.com at this instance's public IP (Cloudflare)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/sbin/cf-dns-update.py
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
