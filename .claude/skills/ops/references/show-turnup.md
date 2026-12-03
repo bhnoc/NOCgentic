@@ -83,6 +83,16 @@ Check, then follow `../../deploy/references/event-edition.md` to rotate:
 ops/ssm-run.sh 'cd /opt/nocgentic/app; grep -E "^(EVENT_EDITION|ATHENA_DATABASE|ATHENA_WORKGROUP|ATHENA_REGION|TRACE_S3_PREFIX)=" .env.s3'
 ```
 
+## 4b. LLM path (Aperture)
+
+No key to rotate. Check the box is on the tailnet and sees the gateway, and which model it uses:
+
+```bash
+ops/ssm-run.sh 'tailscale status | head -3; systemctl is-active tailscale-join; cd /opt/nocgentic/app; grep -E "^(LLM_PROVIDER|APERTURE_MODEL)=" .env.s3'
+```
+
+Joined with an `ai` peer = fine (allow ~2 minutes after boot). Anything else: `aperture.md`.
+
 ## 5. Credentials + stack
 
 ```bash

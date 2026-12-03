@@ -43,8 +43,9 @@ An agentic NOC/SOC dashboard. Docker Compose stack at `/opt/nocgentic/app`:
 | `audit-monitor` | 8787 (internal) | Token-gated trace viewer at `/bh/1337/thetraces/` |
 
 Agent ports are `expose:`-only, never published. Backend data: **Athena** over the show's
-capture logs in S3, in the **same account and region as the box**. LLM: **Gemini** by default
-(`GEMINI_MODEL`; provider via `LLM_PROVIDER`, OpenRouter as fallback).
+capture logs in S3, in the **same account and region as the box**. LLM: **Aperture** (the tailnet
+gateway; no API key) with the model in `APERTURE_MODEL`, default a Sol. Gemini, OpenRouter and a
+local model remain selectable with `LLM_PROVIDER`. Details: `../ops/references/aperture.md`.
 
 ## Finding the box (do not trust IDs in docs)
 
@@ -134,6 +135,7 @@ There is no bare `/api/v1/alerts`; it 404s. Smoke-test loop: `../ops/references/
 - [ ] OS patched and rebooted if `reboot-required` (`../ops/references/show-turnup.md`)
 - [ ] Cert valid (`../ops/references/tls-cert.md`)
 - [ ] `.env.s3` names THIS show: `EVENT_EDITION`, `ATHENA_DATABASE`, `ATHENA_WORKGROUP`, `TRACE_S3_PREFIX`
+- [ ] LLM: box is on the tailnet and `LLM_PROVIDER=aperture`, `APERTURE_MODEL` set (`../ops/references/aperture.md`)
 - [ ] `refresh-env-creds.sh` run; `up -d --env-file .env.s3`; all containers up
 - [ ] Runner `online`, and only one `nocgentic`-labelled runner
 - [ ] `/health` 200 from an allow-listed IP **and** one real chat query answers
