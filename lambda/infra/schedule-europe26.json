@@ -1,0 +1,6 @@
+{
+    "Name": "blackhatnoc-europe26-athena-hourly",
+    "NOTE": "name kept for compatibility; the cadence is 15 minutes since the leases/blue-green change",
+    "ScheduleExpression": "rate(15 minutes)",
+    "State": "ENABLED"
+}
