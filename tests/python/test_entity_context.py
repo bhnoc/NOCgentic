@@ -341,7 +341,7 @@ class TestProfileColumns:
         sql = ec.build_entity_context_sql(DB, DATE, _profiling_catalog())
         for alias in ("j3", "hsh"):
             body = _cte(sql, alias)
-            assert "ROW_NUMBER() OVER (PARTITION BY id_orig_h ORDER BY COUNT(*) DESC)" in body
+            assert "ROW_NUMBER() OVER (PARTITION BY id_orig_h ORDER BY COUNT(*) DESC, " in body
             assert "WHERE rn = 1" in body
 
 
@@ -1062,7 +1062,9 @@ class TestNewSourcesDoNotFanOut:
         """A host announcing several instance names must still get ONE owner, chosen
         by score, rather than a concatenation that reads as several people."""
         own = _cte(ec.build_entity_context_sql(DB, DATE, _profiling_catalog()), "own")
-        assert "MAX_BY(stem, score) owner_name" in own
+        # Ties on score break on the stem (and, for the source string, label+src), so two builds
+        # of the same data name the same owner: a bare MAX_BY picked arbitrarily among equals.
+        assert "MAX_BY(stem, LPAD(CAST(COALESCE(score,0) AS VARCHAR), 12, '0') || '|' || COALESCE(CAST(stem AS VARCHAR), '')) owner_name" in own
 
     def test_the_dns_source_is_read_once_for_both_columns(self):
         """owner_name and internal_domain both come from dns, in separate CTEs, so
@@ -1346,7 +1348,7 @@ class TestAiTools:
     def test_the_list_is_slice_capped(self):
         """Invariant 4: a 60-entry cell is not read, it is scrolled past."""
         ai = _cte(ec.build_entity_context_sql(DB, DATE, _profiling_catalog()), "ai")
-        assert f"SLICE(ARRAY_AGG(label ORDER BY n DESC), 1, {ec._TOP_N})" in ai
+        assert f"SLICE(ARRAY_AGG(label ORDER BY n DESC, label), 1, {ec._TOP_N})" in ai
 
     def test_the_third_party_copilot_saas_is_not_claimed_as_microsofts(self):
         """copilot.com is an unrelated client-portal product. Attributing it to GitHub
@@ -1434,7 +1436,7 @@ class TestSecurityToolsCarryTheClass:
     def test_the_list_is_pipe_delimited_and_capped(self):
         sec = _cte(ec.build_entity_context_sql(DB, DATE, _profiling_catalog()), "sec")
         assert "' | '" in sec
-        assert f"SLICE(ARRAY_AGG(label ORDER BY rank), 1, {ec._TOP_N})" in sec
+        assert f"SLICE(ARRAY_AGG(label ORDER BY rank, label), 1, {ec._TOP_N})" in sec
 
     def test_controls_outrank_the_hosts_own_tooling_in_the_slice(self):
         """A host matching more products than {_TOP_N} loses the tail. An analyst

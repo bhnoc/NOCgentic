@@ -293,7 +293,7 @@ class TestSQLGeneration:
         """A host runs a browser plus a dozen app agents; the most-used one is the
         best OS signal."""
         sql = ac.build_asset_classification_sql(DB, DATE, _catalog())
-        assert "ROW_NUMBER() OVER (PARTITION BY id_orig_h ORDER BY COUNT(*) DESC)" in sql
+        assert "ROW_NUMBER() OVER (PARTITION BY id_orig_h ORDER BY COUNT(*) DESC, user_agent)" in sql
 
 
 class TestManagementTooling:

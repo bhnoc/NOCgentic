@@ -293,7 +293,7 @@ def build_device_links_sql(database: str, date_str: str, tables: dict[str, set])
         # defining it later parses and then fails with "Table macs does not exist".
         mac_cte = f""",
 macs AS (
-  SELECT host_ip ip, ARBITRARY(LOWER(mac)) mac
+  SELECT host_ip ip, MIN(LOWER(mac)) mac
   FROM {database}.known_devices
   WHERE dt = '{date_str}' AND host_ip IS NOT NULL AND {_present('mac')}
   GROUP BY host_ip
@@ -302,7 +302,7 @@ macs AS (
         # without multiplying edges.
         other_mac_sel = "  mm.mac other_mac"
         other_mac_join = "\n  LEFT JOIN macs mm ON mm.ip = e.other_ip"
-        mac_agg = ("  ARRAY_JOIN(SLICE(ARRAY_SORT(ARRAY_AGG(DISTINCT e.other_mac)"
+        mac_agg = ("  ARRAY_JOIN(SLICE(ARRAY_SORT(ARRAY_AGG(DISTINCT e.other_mac ORDER BY e.other_mac)"
                    f" FILTER (WHERE e.other_mac IS NOT NULL)), 1, {_MAX_LINKS}), ' | ')"
                    " linked_macs")
         mac_col = "  m.mac mac"
@@ -350,10 +350,10 @@ edges AS (
 ),
 clusters AS (
   SELECT e.ip,
-         ARRAY_SORT(ARRAY_AGG(DISTINCT e.other_ip)) members,
-         ARRAY_JOIN(ARRAY_SORT(ARRAY_AGG(DISTINCT e.method)), ',') link_methods,
-         ARRAY_JOIN(SLICE(ARRAY_SORT(ARRAY_AGG(DISTINCT e.evidence)), 1, {_MAX_LINKS}), ' | ') link_evidence,
-         ARRAY_AGG(DISTINCT e.strength) strengths,
+         ARRAY_SORT(ARRAY_AGG(DISTINCT e.other_ip ORDER BY e.other_ip)) members,
+         ARRAY_JOIN(ARRAY_SORT(ARRAY_AGG(DISTINCT e.method ORDER BY e.method)), ',') link_methods,
+         ARRAY_JOIN(SLICE(ARRAY_SORT(ARRAY_AGG(DISTINCT e.evidence ORDER BY e.evidence)), 1, {_MAX_LINKS}), ' | ') link_evidence,
+         ARRAY_AGG(DISTINCT e.strength ORDER BY e.strength) strengths,
 {mac_agg}
   FROM edges e
   GROUP BY e.ip

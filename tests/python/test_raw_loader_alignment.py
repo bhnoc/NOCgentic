@@ -335,7 +335,7 @@ class TestSchemaEvolutionIsReconciled:
         """A column added after the SELECT is built stays empty for that run, so the
         table list must be re-read. Guards the ordering, not just the call."""
         src = open(os.path.join(_LAMBDA, "athena_refresh_lambda_v6.py")).read()
-        body = src.split("def process_single", 1)[1].split("\ndef ", 1)[0]
+        body = src.split("def _process_single_locked", 1)[1].split("\ndef ", 1)[0]
         # Comments mention both names, so anchor on the CALLS: `incremental_load(` with
         # its paren, and only lines that are not comments.
         code = "\n".join(l for l in body.splitlines()

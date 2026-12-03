@@ -288,7 +288,7 @@ def _dominant(database: str, date_str: str, table: str, value_col: str,
     return f"""(
   SELECT ip, {out_col} FROM (
     SELECT {ip_col} ip, {value_col} {out_col},
-           ROW_NUMBER() OVER (PARTITION BY {ip_col} ORDER BY COUNT(*) DESC) rn
+           ROW_NUMBER() OVER (PARTITION BY {ip_col} ORDER BY COUNT(*) DESC, {value_col}) rn
     FROM {database}.{table}
     WHERE dt = '{date_str}' AND {ip_col} IS NOT NULL AND {_present(value_col)}
     GROUP BY {ip_col}, {value_col}
@@ -369,7 +369,7 @@ def _fqdn_labels(database: str, date_str: str, alias: str, out_col: str,
         for n in range(2, max_labels + 1)
     )
     return f"""{alias} AS (
-  SELECT ip, ARRAY_JOIN(SLICE(ARRAY_AGG(label ORDER BY {order}), 1, {_TOP_N}), ' | ')
+  SELECT ip, ARRAY_JOIN(SLICE(ARRAY_AGG(label ORDER BY {order}, label), 1, {_TOP_N}), ' | ')
            {out_col}
   FROM (
     -- MIN(rank) is what preserves first-match-wins: an fqdn under two needles of
@@ -437,15 +437,15 @@ def build_entity_context_sql(database: str, date_str: str, tables: dict[str, set
         # row per host. Every other source here is per-day, so this has to be too.
         ctes.append(f"""ac AS (
   SELECT ip,
-         ARBITRARY(mac) mac, ARBITRARY(vendor_mac) vendor_mac,
-         ARBITRARY(hostname) hostname, ARBITRARY(os_name) os_name,
-         ARBITRARY(device_type) device_type, ARBITRARY(org_name) org_name,
-         ARBITRARY(mgmt_tooling) mgmt_tooling,
-         ARBITRARY(randomized_mac) randomized_mac,
-         ARBITRARY(network_name) network_name, ARBITRARY(room_name) room_name,
+         MIN(mac) mac, MIN(vendor_mac) vendor_mac,
+         MIN(hostname) hostname, MIN(os_name) os_name,
+         MIN(device_type) device_type, MIN(org_name) org_name,
+         MIN(mgmt_tooling) mgmt_tooling,
+         MIN(randomized_mac) randomized_mac,
+         MIN(network_name) network_name, MIN(room_name) room_name,
          SUM(connections) connections, SUM(mb_in) mb_in, SUM(mb_out) mb_out,
          MIN(first_seen) first_seen, MAX(last_seen) last_seen,
-         ARBITRARY(confidence) id_confidence
+         MIN(confidence) id_confidence
   FROM {database}.asset_classification
   WHERE dt = '{date_str}'
   GROUP BY ip
@@ -462,8 +462,9 @@ def build_entity_context_sql(database: str, date_str: str, tables: dict[str, set
          SUM(CASE WHEN {_noise_filter()} THEN 1 ELSE 0 END) alert_count,
          SUM(CASE WHEN severity IN ('critical','high') AND {_noise_filter()}
                   THEN 1 ELSE 0 END) high_alert_count,
-         ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT alert_type), 1, {_TOP_N}), ',') alert_types,
+         ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT alert_type ORDER BY alert_type), 1, {_TOP_N}), ',') alert_types,
          ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT CASE WHEN {_noise_filter()}
+                    THEN alert_name END ORDER BY CASE WHEN {_noise_filter()}
                     THEN alert_name END), 1, {_TOP_N}), ' | ') top_alerts,
          MAX(ts_datetime) last_alert_at
   FROM {database}.alerts
@@ -478,9 +479,9 @@ def build_entity_context_sql(database: str, date_str: str, tables: dict[str, set
         # answer. Sparse by nature (6 hosts today), so expect nulls.
         ctes.append(f"""ku AS (
   SELECT host_ip ip,
-         ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT user_), 1, {_TOP_N}), ',') observed_users,
+         ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT user_ ORDER BY user_), 1, {_TOP_N}), ',') observed_users,
          COUNT(DISTINCT user_) user_count,
-         ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT protocol), 1, {_TOP_N}), ',') user_protocols
+         ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT protocol ORDER BY protocol), 1, {_TOP_N}), ',') user_protocols
   FROM {database}.known_users
   WHERE dt = '{date_str}' AND host_ip IS NOT NULL AND user_ IS NOT NULL
   GROUP BY host_ip
@@ -491,8 +492,8 @@ def build_entity_context_sql(database: str, date_str: str, tables: dict[str, set
         ctes.append(f"""ks AS (
   SELECT host_ip ip,
          COUNT(DISTINCT service) service_count,
-         ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT service), 1, {_TOP_N}), ',') services,
-         ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT CAST(port_num AS VARCHAR)), 1, {_TOP_N}), ',') listening_ports
+         ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT service ORDER BY service), 1, {_TOP_N}), ',') services,
+         ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT CAST(port_num AS VARCHAR) ORDER BY CAST(port_num AS VARCHAR)), 1, {_TOP_N}), ',') listening_ports
   FROM {database}.known_services
   WHERE dt = '{date_str}' AND host_ip IS NOT NULL AND service IS NOT NULL
   GROUP BY host_ip
@@ -528,7 +529,7 @@ def build_entity_context_sql(database: str, date_str: str, tables: dict[str, set
     if hn_sources:
         union = "\n    UNION ALL\n".join(hn_sources)
         ctes.append(f"""kn AS (
-  SELECT ip, ARRAY_JOIN(SLICE(ARRAY_AGG(v ORDER BY rank, n DESC), 1, {_TOP_N}), ',')
+  SELECT ip, ARRAY_JOIN(SLICE(ARRAY_AGG(v ORDER BY rank, n DESC, v), 1, {_TOP_N}), ',')
            observed_hostnames
   FROM (
     SELECT ip, v, MIN(rank) rank, SUM(n) n
@@ -571,7 +572,7 @@ def build_entity_context_sql(database: str, date_str: str, tables: dict[str, set
     if ad_sources:
         union = "\n    UNION ALL\n".join(ad_sources)
         ctes.append(f"""kdom AS (
-  SELECT ip, ARRAY_JOIN(SLICE(ARRAY_AGG(v ORDER BY rank, n DESC), 1, {_TOP_N}), ',')
+  SELECT ip, ARRAY_JOIN(SLICE(ARRAY_AGG(v ORDER BY rank, n DESC, v), 1, {_TOP_N}), ',')
            announced_domains
   FROM (
     SELECT ip, v, MIN(rank) rank, SUM(n) n
@@ -593,7 +594,7 @@ def build_entity_context_sql(database: str, date_str: str, tables: dict[str, set
   SELECT orig_h ip,
          COUNT(DISTINCT uid) session_count,
          COUNT(DISTINCT log_type) log_type_count,
-         ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT log_type), 1, {_TOP_N + 4}), ',') log_types
+         ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT log_type ORDER BY log_type), 1, {_TOP_N + 4}), ',') log_types
   FROM {database}.uid_lookup
   WHERE dt = '{date_str}' AND orig_h IS NOT NULL
   GROUP BY orig_h
@@ -617,13 +618,14 @@ def build_entity_context_sql(database: str, date_str: str, tables: dict[str, set
         named = f"COUNT(DISTINCT CASE WHEN tenant IS NOT NULL THEN kind END)"
         ctes.append(f"""org AS (
   SELECT ip,
-         ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT ev), 1, {_TOP_N}), ' | ') org_reasons,
+         ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT ev ORDER BY ev), 1, {_TOP_N}), ' | ') org_reasons,
          CASE WHEN {named} >= 2 THEN 'high'
               WHEN {named} = 1 AND COUNT(DISTINCT kind) >= 2 THEN 'high'
               WHEN {named} = 1 THEN 'medium'
               ELSE 'low' END org_confidence,
-         MAX_BY(tenant, CASE WHEN tenant IS NULL THEN 0 ELSE n END) org_tenant,
+         MAX_BY(tenant, LPAD(CAST(COALESCE(CASE WHEN tenant IS NULL THEN 0 ELSE n END,0) AS VARCHAR), 12, '0') || '|' || COALESCE(CAST(tenant AS VARCHAR), '')) org_tenant,
          ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT CASE WHEN tenant IS NOT NULL
+                    THEN kind END ORDER BY CASE WHEN tenant IS NOT NULL
                     THEN kind END), 1, {_TOP_N}), ',') org_tenant_sources
   FROM (
     SELECT ip, kind, tenant, n,
@@ -659,7 +661,7 @@ def build_entity_context_sql(database: str, date_str: str, tables: dict[str, set
                  DENSE_RANK() OVER (PARTITION BY kind ORDER BY ip) ip_rank
           FROM (
             SELECT ip, kind, raw_tenant,
-                   ARBITRARY(sni) sni, SUM(n) n
+                   MIN(sni) sni, SUM(n) n
             FROM (
               SELECT ip, kind, sni, raw_tenant, COUNT(*) n
               FROM (
@@ -775,9 +777,9 @@ def build_entity_context_sql(database: str, date_str: str, tables: dict[str, set
     GROUP BY s.ip, s.stem, s.label, s.src, r.nip, rs.snip
   )
   SELECT ip,
-         MAX_BY(stem, score) owner_name,
+         MAX_BY(stem, LPAD(CAST(COALESCE(score,0) AS VARCHAR), 12, '0') || '|' || COALESCE(CAST(stem AS VARCHAR), '')) owner_name,
          MAX_BY(src || ':' || label || ' (' || CAST(nip AS VARCHAR) || ' ip, stem '
-                || CAST(snip AS VARCHAR) || ' ip)', score) owner_name_source,
+                || CAST(snip AS VARCHAR) || ' ip)', LPAD(CAST(COALESCE(score,0) AS VARCHAR), 12, '0') || '|' || COALESCE(CAST(stem AS VARCHAR), '') || '|' || COALESCE(CAST(label AS VARCHAR), '') || '|' || COALESCE(src, '')) owner_name_source,
          CASE WHEN MAX(score) >= 300 THEN 'high'
               WHEN MAX(score) >= 200 THEN 'medium'
               ELSE 'low' END owner_name_confidence
@@ -819,7 +821,7 @@ def build_entity_context_sql(database: str, date_str: str, tables: dict[str, set
          'geo:' || CAST(pct AS VARCHAR) || '% conns to ' || home_region home_reasons
   FROM (
     SELECT ip,
-           MAX_BY(country, country_c) home_region,
+           MAX_BY(country, LPAD(CAST(COALESCE(country_c,0) AS VARCHAR), 12, '0') || '|' || COALESCE(CAST(country AS VARCHAR), '')) home_region,
            CAST(ROUND(100.0 * MAX(country_c) / ARBITRARY(total_c)) AS INTEGER) pct
     FROM (
       SELECT ip, country,
@@ -853,8 +855,8 @@ def build_entity_context_sql(database: str, date_str: str, tables: dict[str, set
         ad_ranked = "MAX(CASE WHEN kind IN ('msdcs','ldap') THEN 2 ELSE 1 END)"
         ctes.append(f"""idom AS (
   SELECT ip,
-         MAX_BY(dom, rank) internal_domain,
-         ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT kind || ':' || dom), 1, {_TOP_N}), ' | ')
+         MAX_BY(dom, LPAD(CAST(COALESCE(rank,0) AS VARCHAR), 12, '0') || '|' || COALESCE(CAST(dom AS VARCHAR), '')) internal_domain,
+         ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT kind || ':' || dom ORDER BY kind || ':' || dom), 1, {_TOP_N}), ' | ')
            internal_domain_reasons,
          CASE WHEN {ad_ranked} = 2 THEN 'high' ELSE 'medium' END internal_domain_confidence
   FROM (
@@ -925,10 +927,10 @@ def build_entity_context_sql(database: str, date_str: str, tables: dict[str, set
         )
         ctes.append(f"""mtls AS (
   SELECT ip,
-         MAX_BY(io, n) client_cert_issuer_org,
-         MAX_BY(cls, n) client_cert_class,
-         MAX_BY(dn_hash, n) client_cert_subject_hash,
-         'mtls:' || MAX_BY(cls, n) || COALESCE(':' || MAX_BY(io, n), '')
+         MAX_BY(io, LPAD(CAST(COALESCE(n,0) AS VARCHAR), 12, '0') || '|' || COALESCE(CAST(io AS VARCHAR), '')) client_cert_issuer_org,
+         MAX_BY(cls, LPAD(CAST(COALESCE(n,0) AS VARCHAR), 12, '0') || '|' || COALESCE(CAST(cls AS VARCHAR), '')) client_cert_class,
+         MAX_BY(dn_hash, LPAD(CAST(COALESCE(n,0) AS VARCHAR), 12, '0') || '|' || COALESCE(CAST(dn_hash AS VARCHAR), '')) client_cert_subject_hash,
+         'mtls:' || MAX_BY(cls, LPAD(CAST(COALESCE(n,0) AS VARCHAR), 12, '0') || '|' || COALESCE(CAST(cls AS VARCHAR), '')) || COALESCE(':' || MAX_BY(io, LPAD(CAST(COALESCE(n,0) AS VARCHAR), 12, '0') || '|' || COALESCE(CAST(io AS VARCHAR), '')), '')
            client_cert_reasons
   FROM (
     SELECT ip, io, dn_hash, n,
@@ -973,7 +975,7 @@ def build_entity_context_sql(database: str, date_str: str, tables: dict[str, set
                f" || COALESCE('.' || {_sw_part('version_minor')}, '')"
                f" || COALESCE(' ' || {_sw_part('version_addl')}, '')")
         ctes.append(f"""sw AS (
-  SELECT ip, ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT product), 1, {_TOP_N}), '; ') os_versions
+  SELECT ip, ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT product ORDER BY product), 1, {_TOP_N}), '; ') os_versions
   FROM (
     SELECT "host" ip, TRIM(name || {ver}) product
     FROM {database}.software
@@ -1002,7 +1004,7 @@ def build_entity_context_sql(database: str, date_str: str, tables: dict[str, set
         # populated cell is a gift, an empty one is the norm and not a bug.
         union = "\n    UNION ALL\n".join(du_sources)
         ctes.append(f"""du AS (
-  SELECT ip, ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT principal), 1, 3), ',') domain_user
+  SELECT ip, ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT principal ORDER BY principal), 1, 3), ',') domain_user
   FROM (
 {union}
   )
