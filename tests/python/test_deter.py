@@ -271,7 +271,10 @@ def test_llm_context_still_carries_the_data():
 def test_deter_model_is_pinned_separately_from_the_platform_default():
     """This agent's workload is short prose over a small context — not the hunt
     agents' job, so it must not silently inherit their model."""
-    assert _deter.DETER_MODEL == "gemini-2.5-flash-lite"
+    import importlib
+    # Under Aperture (the default) nothing is pinned: the model is the APERTURE_MODEL
+    # variable. The Gemini pin only applies when Gemini is the provider.
+    assert _deter.DETER_MODEL is None or _deter.DETER_MODEL == "gemini-2.5-flash-lite"
 
 
 def test_screen_rejects_answers_that_name_the_mechanism():

@@ -22,8 +22,12 @@ Usage:
     )
 
 Environment variables:
-    LLM_PROVIDER        "gemini" (cloud), "openrouter" (cloud), or "local" (on-box). Default "gemini".
-    GEMINI_API_KEY      Google Gemini API key
+    LLM_PROVIDER        "aperture" (default), "gemini", "openrouter" (cloud), or "local" (on-box).
+    APERTURE_BASE_URL   Aperture tailnet gateway. Default https://ai.taileb6e.ts.net. No API key:
+                        the host joins the tailnet and Aperture holds the provider credentials.
+    APERTURE_MODEL      ANY model Aperture serves (a Sol, Claude, Gemini, Grok...). Default
+                        gpt-6.2-sol. See agents/shared/aperture_client.py for the wire formats.
+    GEMINI_API_KEY      Google Gemini API key (only for LLM_PROVIDER=gemini)
     OPENROUTER_API_KEY  OpenRouter API key
     GEMINI_MODEL        default: gemini-3.5-flash-lite
     OPENROUTER_MODEL    default: anthropic/claude-3-haiku
@@ -34,9 +38,10 @@ Environment variables:
     SQLGEN_MODEL        optional model override paired with SQLGEN_PROVIDER
     LOCAL_LLM_API_KEY   placeholder key for local servers. Default "not-needed"
 
-Provider selection is per-box: a CPU/no-GPU host runs LLM_PROVIDER=gemini (cloud),
-the GPU box can run LLM_PROVIDER=local against an on-box llama.cpp server. Same image,
-different env. OpenRouter is the cloud fallback / alternative.
+Provider selection is per-box. Aperture is the default: it needs no key, only a tailnet
+join. Gemini and OpenRouter remain for a box that cannot reach the tailnet, and the GPU
+box can run LLM_PROVIDER=local against an on-box llama.cpp server. Same image, different
+env.
 
 LANES (dual-provider race)
 --------------------------
@@ -114,6 +119,7 @@ import os
 import time
 from typing import Any
 
+import aperture_client
 from telemetry import get_meter
 
 logger = logging.getLogger(__name__)
@@ -161,7 +167,9 @@ _COST_PER_1M: dict[str, tuple[float, float]] = {
 
 
 def _estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
-    in_rate, out_rate = _COST_PER_1M.get(model, (1.0, 1.0))
+    in_rate, out_rate = (
+        aperture_client.cached_price(model) or _COST_PER_1M.get(model) or (1.0, 1.0)
+    )
     return (input_tokens * in_rate + output_tokens * out_rate) / 1_000_000
 
 
@@ -227,7 +235,11 @@ def _record_metrics(
 # Config
 # ---------------------------------------------------------------------------
 
-LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "gemini").lower()
+LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "aperture").lower()
+
+# Aperture: tailnet gateway, no API key. The model is a variable and may be any model the
+# gateway serves; resolved at call time by aperture_client so a changed env needs no rebuild.
+APERTURE_MODEL: str = os.getenv("APERTURE_MODEL", "").strip() or aperture_client.DEFAULT_MODEL
 
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
 # Default matches the deploy reality (docker-compose.agents.yml pins
@@ -418,7 +430,8 @@ def lane_mode_state() -> dict[str, Any]:
             "sqlgen": {"base_url": LOCAL_SQL_BASE_URL, "model": LOCAL_SQL_MODEL},
             "prose": {"base_url": LOCAL_PROSE_BASE_URL, "model": LOCAL_PROSE_MODEL},
         },
-        "cloud_model": GEMINI_MODEL,
+        "cloud_model": cloud_model(),
+        "cloud_provider": cloud_provider(),
     }
 
 
@@ -469,6 +482,26 @@ def single_lane() -> str | None:
     return None
 
 
+def cloud_provider() -> str:
+    """The provider the cloud lane runs on: the ambient cloud provider, else Aperture.
+
+    The lane is explicit rather than simply "whatever LLM_PROVIDER is" so a box running
+    LLM_PROVIDER=local still gets a genuine cloud lane to race against, instead of racing
+    local against local. A box on aperture/gemini/openrouter keeps its own choice.
+    """
+    return LLM_PROVIDER if LLM_PROVIDER in ("aperture", "gemini", "openrouter") else "aperture"
+
+
+def cloud_model() -> str:
+    """The model name the cloud lane calls."""
+    prov = cloud_provider()
+    if prov == "gemini":
+        return GEMINI_MODEL
+    if prov == "openrouter":
+        return OPENROUTER_MODEL
+    return aperture_client.default_model()
+
+
 def resolve_lane(lane: str | None, role: str) -> tuple[str | None, str | None]:
     """Map (lane, role) -> (provider, model) for llm_complete.
 
@@ -477,10 +510,7 @@ def resolve_lane(lane: str | None, role: str) -> tuple[str | None, str | None]:
     site behaves exactly as it did before lanes existed.
     """
     if lane == LANE_CLOUD:
-        # The cloud lane is Gemini for both roles. Explicit rather than inherited
-        # so a box running LLM_PROVIDER=local still gets a genuine cloud lane to
-        # race against, instead of racing local against local.
-        return "gemini", GEMINI_MODEL
+        return cloud_provider(), cloud_model()
     if lane == LANE_LOCAL:
         if role == "sqlgen":
             return "local", LOCAL_SQL_MODEL
@@ -636,8 +666,6 @@ async def llm_complete(
     ambient LLM_PROVIDER env exactly as before. An explicit provider= argument
     still wins over the lane, so SQLGEN_PROVIDER-style overrides keep working.
     """
-    from langchain_core.messages import SystemMessage, HumanMessage
-
     # Lane resolution is a DEFAULT, not an override: an explicit provider=/model=
     # from the caller takes precedence. That keeps the pre-lane hybrid knob
     # (SQLGEN_PROVIDER) authoritative where it is already set.
@@ -651,7 +679,11 @@ async def llm_complete(
     active = (provider or LLM_PROVIDER).lower()
 
     # Resolve provider with fallback
-    if active == "gemini":
+    if active == "aperture":
+        # No key to check: reachability is the tailnet's job, and a failure surfaces
+        # as an ApertureError with the HTTP status, never a silent switch of provider.
+        pass
+    elif active == "gemini":
         if not GEMINI_API_KEY:
             if OPENROUTER_API_KEY:
                 logger.warning("GEMINI_API_KEY not set — falling back to OpenRouter")
@@ -673,6 +705,31 @@ async def llm_complete(
         pass
     else:
         raise ValueError(f"Unknown LLM_PROVIDER: {active}")
+
+    # Aperture has its own wire formats and span, so it returns before the LangChain path.
+    if active == "aperture":
+        res = await aperture_client.complete(
+            system_prompt, user_content,
+            model=model, max_tokens=max_tokens, temperature=temperature,
+            thinking_budget=thinking_budget,
+        )
+        latency_ms = res.latency_s * 1000
+        finish = (res.finish_reason or "stop").lower()
+        if finish in ("max_tokens", "length", "max_output_tokens"):
+            logger.warning(
+                "LLM response truncated (finish_reason=%s, max_tokens=%d, output_tokens=%s) model=%s",
+                finish, max_tokens, res.tokens_out, res.model,
+            )
+        _record_metrics(
+            provider="aperture", model=res.model, latency_ms=latency_ms,
+            input_tokens=res.tokens_in, output_tokens=res.tokens_out,
+            thinking_tokens=res.thinking_tokens, finish_reason=finish,
+            lane=lane, role=role if lane else None,
+        )
+        _record_otel_metrics("aperture", res.model, latency_ms, res.tokens_in, res.tokens_out)
+        return res.text.strip()
+
+    from langchain_core.messages import SystemMessage, HumanMessage
 
     # Build LangChain model
     if active == "gemini":

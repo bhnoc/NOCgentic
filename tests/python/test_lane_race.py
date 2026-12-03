@@ -155,8 +155,20 @@ class TestLaneLabel:
         monkeypatch.setattr(llm_client, "LOCAL_PROSE_MODEL", "Foundation-Sec")
         assert _orch.lane_label("local") == "Local (AQLight + Foundation-Sec)"
 
-    def test_cloud_label_is_static(self):
-        assert _orch.lane_label("cloud") == "Cloud (Gemini)"
+    def test_cloud_label_names_the_model_the_lane_really_calls(self, monkeypatch):
+        monkeypatch.setenv("APERTURE_MODEL", "gpt-6.2-sol")
+        monkeypatch.setattr(llm_client, "LLM_PROVIDER", "aperture")
+        assert _orch.lane_label("cloud") == "Cloud (gpt-6.2-sol)"
+
+    def test_cloud_label_strips_the_bedrock_prefix(self, monkeypatch):
+        monkeypatch.setenv("APERTURE_MODEL", "global.anthropic.claude-sonnet-5-5")
+        monkeypatch.setattr(llm_client, "LLM_PROVIDER", "aperture")
+        assert _orch.lane_label("cloud") == "Cloud (claude-sonnet-5-5)"
+
+    def test_cloud_label_follows_gemini_when_that_is_the_provider(self, monkeypatch):
+        monkeypatch.setattr(llm_client, "LLM_PROVIDER", "gemini")
+        monkeypatch.setattr(llm_client, "GEMINI_MODEL", "gemini-3.5-flash-lite")
+        assert _orch.lane_label("cloud") == "Cloud (gemini-3.5-flash-lite)"
 
     def test_unknown_lane_falls_back_to_its_key(self):
         assert _orch.lane_label("wat") == "wat"
@@ -170,10 +182,16 @@ class TestLaneLabel:
         )
         assert r.label == "Local (OnlyModel)"
 
-    def test_cloud_lane_is_gemini_for_both_roles(self):
+    def test_cloud_lane_is_aperture_for_both_roles_by_default(self, monkeypatch):
+        monkeypatch.setattr(llm_client, "LLM_PROVIDER", "aperture")
+        monkeypatch.setenv("APERTURE_MODEL", "gpt-6.2-sol")
         for role in ("sqlgen", "prose"):
-            provider, _ = llm_client.resolve_lane("cloud", role)
-            assert provider == "gemini", role
+            assert llm_client.resolve_lane("cloud", role) == ("aperture", "gpt-6.2-sol"), role
+
+    def test_cloud_lane_keeps_gemini_on_a_gemini_box(self, monkeypatch):
+        monkeypatch.setattr(llm_client, "LLM_PROVIDER", "gemini")
+        provider, _ = llm_client.resolve_lane("cloud", "prose")
+        assert provider == "gemini"
 
     def test_cloud_lane_is_explicit_not_inherited(self, monkeypatch):
         """On a box running LLM_PROVIDER=local, the cloud lane must still be cloud.
@@ -182,7 +200,7 @@ class TestLaneLabel:
         """
         monkeypatch.setattr(llm_client, "LLM_PROVIDER", "local")
         provider, _ = llm_client.resolve_lane("cloud", "prose")
-        assert provider == "gemini"
+        assert provider == "aperture"
 
     def test_no_lane_defers_to_ambient_config(self):
         """lane=None is the legacy path: llm_complete resolves from env as before."""
