@@ -39,7 +39,7 @@ const EnvelopeSchema = z
     type: z.string().min(1),
     version: z.string().optional(),
     occurred_at: z.string().optional(),
-    data: z.record(z.unknown()),
+    data: z.record(z.string(), z.unknown()),
   })
   .passthrough();
 
