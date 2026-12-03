@@ -19,6 +19,7 @@ import build_ctl
 import concurrent.futures
 import device_links
 import entity_context
+import host_facts
 import derived_views
 import json
 import os
@@ -800,12 +801,14 @@ def _dispatch_locked(date_str, context, started):
     assets = rebuild_asset_classification(date_str)
     # entity_context reads alerts, uid_lookup and asset_classification, so it must follow them.
     # device_links reads only raw logs, so the two run side by side.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
         f_ent = ex.submit(_rebuild_materialized, entity_context, 'entity_context', date_str)
         f_lnk = ex.submit(_rebuild_materialized, device_links, 'device_links', date_str)
-        entities, links = f_ent.result(), f_lnk.result()
+        f_hf = ex.submit(_rebuild_materialized, host_facts, 'host_facts', date_str)
+        entities, links, hfacts = f_ent.result(), f_lnk.result(), f_hf.result()
 
-    builds = {'asset_classification': assets, 'entity_context': entities, 'device_links': links}
+    builds = {'asset_classification': assets, 'entity_context': entities, 'device_links': links,
+              'host_facts': hfacts}
     meta = build_ctl.write_meta(
         s3, S3_PARQUET_BUCKET, CTL_BASE, date_str,
         watermarks=watermarks_at_build,
@@ -829,6 +832,7 @@ def _dispatch_locked(date_str, context, started):
         'asset_classification': assets,
         'entity_context': entities,
         'device_links': links,
+        'host_facts': hfacts,
         'data_through_utc': meta.get('data_through_utc'),
         'cycle_seconds': meta.get('cycle_seconds'),
     }
