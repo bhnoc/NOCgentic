@@ -59,6 +59,8 @@ def test_compose_agents_env_parity():
         "OPENROUTER_API_KEY",
         "GEMINI_API_KEY",
         "LLM_PROVIDER",
+        "APERTURE_MODEL",
+        "APERTURE_BASE_URL",
         "ADMIN_BEARER_TOKEN",
         "QUARANTINE_TTL_SECONDS",
         "ALERT_TRIAGE_URL",
@@ -97,6 +99,7 @@ def test_compose_agents_env_parity():
     for req in [
         "THOUSANDEYES_BEARER_TOKEN",
         "LLM_PROVIDER",
+        "APERTURE_MODEL",
         "OTEL_ENABLED",
         "EVENT_EDITION",
     ]:
@@ -110,6 +113,7 @@ def test_compose_agents_env_parity():
     for req in [
         "GEMINI_API_KEY",
         "LLM_PROVIDER",
+        "APERTURE_MODEL",
         # Absent, deter silently inherits the platform-wide GEMINI_MODEL, which is
         # a different workload and measured slower on the deter prompt.
         "DETER_MODEL",

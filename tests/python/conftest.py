@@ -31,7 +31,7 @@ import pytest
 os.environ.setdefault("OTEL_ENABLED", "false")
 os.environ.setdefault("OTEL_CONSOLE_TRACES", "false")
 os.environ.setdefault("GEMINI_API_KEY", "test-dummy-key")
-os.environ.setdefault("LLM_PROVIDER", "gemini")
+os.environ.setdefault("LLM_PROVIDER", "aperture")
 os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
 os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
 # Match the prod region. These creds are deliberately fake so nothing here reaches AWS,

@@ -1,0 +1,17 @@
+[Unit]
+Description=Join the tailnet via AWS workload identity (Aperture access)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+Requires=tailscaled.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/default/tailscale-join
+ExecStart=/usr/local/sbin/tailscale-join.sh
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

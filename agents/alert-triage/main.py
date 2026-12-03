@@ -42,11 +42,15 @@ import credscrub  # noqa: E402
 import ipscope  # noqa: E402
 from llm_sanitize import sanitize_for_llm  # noqa: E402
 from event import EVENT_LABEL  # noqa: E402
-from llm_client import llm_complete, get_last_llm_metrics  # noqa: E402
+from llm_client import llm_complete, get_last_llm_metrics, LLM_PROVIDER  # noqa: E402
 from telemetry import (  # noqa: E402
     init_telemetry, get_tracer, get_meter, instrument_fastapi_app,
     set_agent_span, set_tool_span, set_tool_resource,
 )
+# Legacy (lane=None) path only: pin a cheap Gemini when Gemini IS the provider. Under
+# Aperture the model is the APERTURE_MODEL variable, so pin nothing.
+_LEGACY_PINNED_MODEL = "gemini-3.5-flash-lite" if LLM_PROVIDER == "gemini" else None
+
 from athena_client import (  # noqa: E402
     execute_query,
     date_filter,
@@ -742,7 +746,7 @@ async def parse_query_filters(query: str, lane: str | None = None) -> dict[str, 
             # model= is pinned for the legacy (lane=None) path only. On a lane the
             # model comes from the lane stack, so passing a hardcoded Gemini name
             # would pin the LOCAL lane to a model its server does not serve.
-            model=None if lane else "gemini-3.5-flash-lite",
+            model=None if lane else _LEGACY_PINNED_MODEL,
             lane=lane,
             role="prose",
         )
@@ -952,7 +956,7 @@ async def llm_triage(
             max_tokens=8192,
             temperature=0.1,
             # Pinned model only on the legacy path — see parse_query_filters.
-            model=None if lane else "gemini-3.5-flash-lite",
+            model=None if lane else _LEGACY_PINNED_MODEL,
             # Bound the thinking, don't leave it unbounded. thinking_budget=0 is
             # clamped to -1 (UNBOUNDED dynamic) on flash-lite, and thinking tokens
             # share max_output_tokens: a live 2026-08-05 counting query burned 3932

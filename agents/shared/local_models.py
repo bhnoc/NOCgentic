@@ -138,7 +138,7 @@ async def inventory() -> dict[str, Any]:
 
     return {
         "roles": roles,
-        "cloud_model": llm_client.GEMINI_MODEL,
+        "cloud_model": llm_client.cloud_model(),
         "supervisor": await _supervisor_state(),
     }
 

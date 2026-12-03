@@ -9,9 +9,18 @@ services:
     expose:
       - "8001"
     environment:
-      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
-      - LLM_PROVIDER=${LLM_PROVIDER:-gemini}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - LLM_PROVIDER=${LLM_PROVIDER:-aperture}
+      # Aperture (default): tailnet LLM gateway, no API key. The HOST must be joined to the
+      # tailnet (ops/tailscale/). Containers reach it by NAT through the host. Whether the
+      # name resolves inside a container is verified on the box, not assumed: Docker's
+      # resolver does not always inherit MagicDNS. Check with the aperture smoke test in
+      # .claude/skills/ops/references/aperture.md before a show.
+      # APERTURE_MODEL is the one knob: any model Aperture serves (Sol, Claude, Gemini, Grok).
+      - APERTURE_BASE_URL=${APERTURE_BASE_URL:-https://ai.taileb6e.ts.net}
+      - APERTURE_MODEL=${APERTURE_MODEL:-gpt-6.2-sol}
+      - APERTURE_REASONING_EFFORT=${APERTURE_REASONING_EFFORT:-auto}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
       # Local model (AQLight = fine-tuned Qwen2.5-Coder-7B NL->SQL, served on the box
       # via llama.cpp). Active only when LLM_PROVIDER=local. Default base URL points at
@@ -135,9 +144,18 @@ services:
     expose:
       - "8003"
     environment:
-      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
-      - LLM_PROVIDER=${LLM_PROVIDER:-gemini}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - LLM_PROVIDER=${LLM_PROVIDER:-aperture}
+      # Aperture (default): tailnet LLM gateway, no API key. The HOST must be joined to the
+      # tailnet (ops/tailscale/). Containers reach it by NAT through the host. Whether the
+      # name resolves inside a container is verified on the box, not assumed: Docker's
+      # resolver does not always inherit MagicDNS. Check with the aperture smoke test in
+      # .claude/skills/ops/references/aperture.md before a show.
+      # APERTURE_MODEL is the one knob: any model Aperture serves (Sol, Claude, Gemini, Grok).
+      - APERTURE_BASE_URL=${APERTURE_BASE_URL:-https://ai.taileb6e.ts.net}
+      - APERTURE_MODEL=${APERTURE_MODEL:-gpt-6.2-sol}
+      - APERTURE_REASONING_EFFORT=${APERTURE_REASONING_EFFORT:-auto}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
       - LOCAL_LLM_BASE_URL=${LOCAL_LLM_BASE_URL:-http://host.docker.internal:8080/v1}
       - LOCAL_LLM_MODEL=${LOCAL_LLM_MODEL:-AQLight}
@@ -191,9 +209,18 @@ services:
     expose:
       - "8005"
     environment:
-      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
-      - LLM_PROVIDER=${LLM_PROVIDER:-gemini}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - LLM_PROVIDER=${LLM_PROVIDER:-aperture}
+      # Aperture (default): tailnet LLM gateway, no API key. The HOST must be joined to the
+      # tailnet (ops/tailscale/). Containers reach it by NAT through the host. Whether the
+      # name resolves inside a container is verified on the box, not assumed: Docker's
+      # resolver does not always inherit MagicDNS. Check with the aperture smoke test in
+      # .claude/skills/ops/references/aperture.md before a show.
+      # APERTURE_MODEL is the one knob: any model Aperture serves (Sol, Claude, Gemini, Grok).
+      - APERTURE_BASE_URL=${APERTURE_BASE_URL:-https://ai.taileb6e.ts.net}
+      - APERTURE_MODEL=${APERTURE_MODEL:-gpt-6.2-sol}
+      - APERTURE_REASONING_EFFORT=${APERTURE_REASONING_EFFORT:-auto}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
       # athena-hunter is AQLight's home: NL->SQL is exactly what it was trained for.
       - LOCAL_LLM_BASE_URL=${LOCAL_LLM_BASE_URL:-http://host.docker.internal:8080/v1}
@@ -262,9 +289,18 @@ services:
     expose:
       - "8006"
     environment:
-      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
-      - LLM_PROVIDER=${LLM_PROVIDER:-gemini}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - LLM_PROVIDER=${LLM_PROVIDER:-aperture}
+      # Aperture (default): tailnet LLM gateway, no API key. The HOST must be joined to the
+      # tailnet (ops/tailscale/). Containers reach it by NAT through the host. Whether the
+      # name resolves inside a container is verified on the box, not assumed: Docker's
+      # resolver does not always inherit MagicDNS. Check with the aperture smoke test in
+      # .claude/skills/ops/references/aperture.md before a show.
+      # APERTURE_MODEL is the one knob: any model Aperture serves (Sol, Claude, Gemini, Grok).
+      - APERTURE_BASE_URL=${APERTURE_BASE_URL:-https://ai.taileb6e.ts.net}
+      - APERTURE_MODEL=${APERTURE_MODEL:-gpt-6.2-sol}
+      - APERTURE_REASONING_EFFORT=${APERTURE_REASONING_EFFORT:-auto}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
       - LOCAL_LLM_BASE_URL=${LOCAL_LLM_BASE_URL:-http://host.docker.internal:8080/v1}
       - LOCAL_LLM_MODEL=${LOCAL_LLM_MODEL:-AQLight}
@@ -282,7 +318,7 @@ services:
       # fixed, and still fastest after. Re-run scripts/bench_deter_models.py before
       # changing; screen pass rate matters more than latency, because a model that
       # trips the screen serves canned cover instead of a deterrent answer.
-      - DETER_MODEL=${DETER_MODEL:-gemini-2.5-flash-lite}
+      - DETER_MODEL=${DETER_MODEL:-}
       - DETER_ATHENA_ENABLED=${DETER_ATHENA_ENABLED:-false}
       - DETER_WINDOW_HOURS=${DETER_WINDOW_HOURS:-24}
       - DETER_ATHENA_TIMEOUT=${DETER_ATHENA_TIMEOUT:-12.0}
@@ -347,9 +383,18 @@ services:
       # Account group is partitioned by conference (BH ASIA 2094085, BH USA
       # 2094129, BH Europe 2094130). Update alongside EVENT_EDITION per show.
       - THOUSANDEYES_ACCOUNT_GROUP=${THOUSANDEYES_ACCOUNT_GROUP:-2094129}
-      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
-      - LLM_PROVIDER=${LLM_PROVIDER:-gemini}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - LLM_PROVIDER=${LLM_PROVIDER:-aperture}
+      # Aperture (default): tailnet LLM gateway, no API key. The HOST must be joined to the
+      # tailnet (ops/tailscale/). Containers reach it by NAT through the host. Whether the
+      # name resolves inside a container is verified on the box, not assumed: Docker's
+      # resolver does not always inherit MagicDNS. Check with the aperture smoke test in
+      # .claude/skills/ops/references/aperture.md before a show.
+      # APERTURE_MODEL is the one knob: any model Aperture serves (Sol, Claude, Gemini, Grok).
+      - APERTURE_BASE_URL=${APERTURE_BASE_URL:-https://ai.taileb6e.ts.net}
+      - APERTURE_MODEL=${APERTURE_MODEL:-gpt-6.2-sol}
+      - APERTURE_REASONING_EFFORT=${APERTURE_REASONING_EFFORT:-auto}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
       - LOCAL_LLM_BASE_URL=${LOCAL_LLM_BASE_URL:-http://host.docker.internal:8080/v1}
       - LOCAL_LLM_MODEL=${LOCAL_LLM_MODEL:-AQLight}

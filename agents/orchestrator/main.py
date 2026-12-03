@@ -1464,9 +1464,14 @@ async def clear_quarantine(
 # Lane results outlive the /query response because the loser normally lands after
 # the winner has already been returned. Same shape and lifecycle as _hints_cache.
 
-LANE_LABELS: dict[str, str] = {
-    LANE_CLOUD: "Cloud (Gemini)",
-}
+def _cloud_label() -> str:
+    """"Cloud (Sol)" etc.: the model the cloud lane really calls, not a fixed name.
+
+    Read at call time so a changed APERTURE_MODEL shows in the UI without a rebuild.
+    """
+    model = llm_client.cloud_model()
+    short = model.split(".")[-1] if model.startswith("global.") else model
+    return f"Cloud ({short})"
 
 
 def lane_label(lane: str) -> str:
@@ -1483,7 +1488,7 @@ def lane_label(lane: str) -> str:
     rebuild of this module's constants.
     """
     if lane != LANE_LOCAL:
-        return LANE_LABELS.get(lane, lane)
+        return _cloud_label() if lane == LANE_CLOUD else lane
     sql = llm_client.LOCAL_SQL_MODEL or "local"
     prose = llm_client.LOCAL_PROSE_MODEL or sql
     return f"Local ({sql})" if sql == prose else f"Local ({sql} + {prose})"

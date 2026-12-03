@@ -116,10 +116,14 @@ DETER_ATHENA_TIMEOUT = float(os.getenv("DETER_ATHENA_TIMEOUT", "12.0"))
 # ~30% slower at 79-96% pass, and gemini-3.6-flash took 7.1s p50 -- past the
 # pacing floor, so its slow tail would arrive LATE rather than padded.
 #
-# Empty falls back to the ambient GEMINI_MODEL. Re-run the benchmark before
+# Empty falls back to the ambient model: APERTURE_MODEL under Aperture (the default),
+# GEMINI_MODEL under LLM_PROVIDER=gemini. The Gemini pin below only applies to that
+# provider; the benchmark above has NOT been re-run against Aperture models. Re-run the benchmark before
 # changing this; the screen pass rate matters more than the latency, because a
 # model that trips the screen serves canned cover instead of a deterrent answer.
-DETER_MODEL = os.getenv("DETER_MODEL", "gemini-2.5-flash-lite").strip() or None
+DETER_MODEL = os.getenv("DETER_MODEL", "").strip() or (
+    "gemini-2.5-flash-lite" if os.getenv("LLM_PROVIDER", "aperture").lower() == "gemini" else None
+)
 
 # ---------------------------------------------------------------------------
 # Output screening
