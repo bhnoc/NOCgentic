@@ -15,8 +15,11 @@ Event shapes
 import boto3
 
 import asset_classification
+import build_ctl
+import concurrent.futures
 import device_links
 import entity_context
+import host_facts
 import derived_views
 import json
 import os
@@ -55,6 +58,9 @@ SELF_FUNCTION_NAME = os.environ.get('AWS_LAMBDA_FUNCTION_NAME', 'blackhatnoc-ath
 _PARQUET_BASE = (f"s3://{S3_PARQUET_BUCKET}/{S3_PARQUET_PREFIX}/"
                  if S3_PARQUET_PREFIX else f"s3://{S3_PARQUET_BUCKET}/")
 TIME_SAFETY_BUFFER_MS = 60_000
+# Control-plane objects (leases, run markers, data-through metadata) live beside the parquet
+# tables, never under the raw prefix the corelight_raw table projects over.
+CTL_BASE = (S3_PARQUET_PREFIX or S3_LOG_PREFIX)
 
 s3 = boto3.client('s3', region_name=REGION)
 athena = boto3.client('athena', region_name=REGION)
@@ -501,11 +507,14 @@ WHERE dt = '{date_str}'
     return True, new_max_ts
 
 
-def invoke_worker(log_type, date_str):
+def invoke_worker(log_type, date_str, run_id=None):
+    payload = {'log_type': log_type, 'date': date_str}
+    if run_id:
+        payload['run_id'] = run_id
     lambda_client.invoke(
         FunctionName=SELF_FUNCTION_NAME,
         InvocationType='Event',
-        Payload=json.dumps({'log_type': log_type, 'date': date_str}).encode('utf-8'),
+        Payload=json.dumps(payload).encode('utf-8'),
     )
 
 
@@ -598,10 +607,13 @@ def _stable_view_ddl(stable, newest_table):
     wrong value under a right column name is the worst outcome available here.
     """
     catalog = _catalog_columns()
-    tables = sorted(t for t in catalog if t.startswith(f"{stable}_"))
-    if newest_table not in tables:
-        tables.append(newest_table)
-        tables.sort()
+    names = [t for t in catalog if t.startswith(f"{stable}_")]
+    if newest_table not in names:
+        names.append(newest_table)
+    # ONE table per day: the newest version. Builds are blue/green now, so the previous
+    # version of today's table is still in the catalog for a cycle and unioning both would
+    # double every row for the day.
+    tables = build_ctl.serving_tables(names, stable)
     if not tables:
         return None
 
@@ -622,167 +634,129 @@ def _stable_view_ddl(stable, newest_table):
             + " UNION ALL ".join(arms))
 
 
-def rebuild_asset_classification(date_str):
-    """Materialize asset_classification for one partition.
 
-    A CTAS rather than a view: the inference is several joins plus window functions
-    over conn/http/ssl, so evaluating it per query would be slow and expensive.
-    Dropping and recreating is idempotent, which matters because this runs hourly
-    and the day's data keeps growing.
-    """
-    catalog = _catalog_columns()
-    table = asset_classification.table_name(date_str)
-    # No external_location: this workgroup sets EnforceWorkGroupConfiguration, so
-    # Athena rejects a CTAS that names its own output path. It therefore picks a
-    # random UUID prefix under the workgroup's location, and DROP TABLE removes only
-    # the catalog entry, leaving the data behind. So read the location OFF the
-    # existing table first and delete that, rather than guessing where it lives.
-    ddl = asset_classification.build_ctas(GLUE_DATABASE, date_str, catalog)
-    if not ddl:
-        print("asset_classification: source tables absent, skipped")
-        return {'built': False, 'reason': 'sources_absent'}
-
-    stale_location = None
+def _drop_and_delete(table):
+    """DROP a table and delete the data behind it (DROP removes only the catalog entry)."""
+    loc = None
     try:
-        existing = glue.get_table(DatabaseName=GLUE_DATABASE, Name=table)['Table']
-        stale_location = existing.get('StorageDescriptor', {}).get('Location')
+        loc = glue.get_table(DatabaseName=GLUE_DATABASE, Name=table)['Table'].get(
+            'StorageDescriptor', {}).get('Location')
     except glue.exceptions.EntityNotFoundException:
-        pass
-
-    _, drop_state, drop_reason = run_athena_query(
-        f"DROP TABLE IF EXISTS {GLUE_DATABASE}.{table}", timeout=120, retries=1)
-    if drop_state != 'SUCCEEDED':
-        # Do NOT proceed to the CTAS: it would fail TABLE_ALREADY_EXISTS with a
-        # message pointing at the table rather than the real cause. This exact
-        # ignored return value hid a missing glue:DeleteTable grant for hours: the
-        # first run worked (nothing to drop) and every run after failed with a
-        # misleading error. Surface the DROP's own reason instead.
-        print(f"  DROP {table} FAILED: {(drop_reason or '')[:300]}")
-        return {'built': False, 'reason': f"drop_failed: {(drop_reason or '')[:200]}"}
-    print(f"  DROP {table}: SUCCEEDED")
-
-    # Belt and braces after a SUCCEEDED drop: Glue is eventually consistent, so poll
-    # until the table is actually gone rather than sleeping a guessed interval. The
-    # real cause of the original "not visible" was a failed DROP, now caught above.
-    for attempt in range(20):
-        try:
-            glue.get_table(DatabaseName=GLUE_DATABASE, Name=table)
-        except glue.exceptions.EntityNotFoundException:
-            break
-        time.sleep(1.5)
-    else:
-        try:
-            surviving = glue.get_table(DatabaseName=GLUE_DATABASE, Name=table)['Table']
-            print(f"  {table} STILL PRESENT after DROP: type={surviving.get('TableType')} "
-                  f"loc={surviving.get('StorageDescriptor',{}).get('Location')} "
-                  f"created={surviving.get('CreateTime')}")
-        except Exception as exc:
-            print(f"  paradox: poll said present but get_table now says {type(exc).__name__}")
-        return {'built': False, 'reason': 'drop_not_visible'}
-
-    if stale_location and stale_location.startswith('s3://'):
-        bucket, _, prefix = stale_location[5:].partition('/')
-        deleted = 0
+        return
+    _, st, why = run_athena_query(f"DROP TABLE IF EXISTS {GLUE_DATABASE}.{table}", timeout=120, retries=1)
+    if st != 'SUCCEEDED':
+        print(f"  could not drop {table}: {(why or '')[:160]}")
+        return
+    if loc and loc.startswith('s3://'):
+        bucket, _, prefix = loc[5:].partition('/')
         for page in s3.get_paginator('list_objects_v2').paginate(Bucket=bucket, Prefix=prefix):
             keys = [{'Key': o['Key']} for o in page.get('Contents', [])]
             if keys:
                 s3.delete_objects(Bucket=bucket, Delete={'Objects': keys})
-                deleted += len(keys)
-        print(f"  cleared {deleted} objects from the previous build at {prefix}")
-
-    _, state, reason = run_athena_query(ddl, timeout=600, retries=1)
-    if state != 'SUCCEEDED':
-        print(f"  asset_classification FAILED: {(reason or '')[:200]}")
-        return {'built': False, 'reason': (reason or '')[:200]}
-
-    # Point the stable `asset_classification` name at EVERY partition so the agents
-    # query one name instead of guessing the date suffix, and so a dt filter for any
-    # retained day still finds rows.
-    view = _stable_view_ddl('asset_classification', table)
-    if not view:
-        print("  asset_classification view skipped: no partition tables")
-        return {'built': True, 'view': False, 'reason': 'no partition tables'}
-    _, v_state, v_reason = run_athena_query(view, timeout=120, retries=1)
-    if v_state != 'SUCCEEDED':
-        print(f"  asset_classification view FAILED: {(v_reason or '')[:200]}")
-        return {'built': True, 'view': False, 'reason': (v_reason or '')[:200]}
-    print(f"asset_classification rebuilt -> {table}")
-    return {'built': True, 'view': True, 'table': table}
 
 
-def _rebuild_materialized(module, label, date_str, timeout=900):
-    """DROP + CTAS + re-point the stable view, for a per-day materialized table.
+def _build_versioned(module, label, date_str, timeout=600):
+    """Blue/green build of one per-day derived table.
 
-    Shared by asset_classification and entity_context because they need the exact
-    same dance, including the two traps it exists to avoid:
-
-      * the workgroup sets EnforceWorkGroupConfiguration, so a CTAS may NOT name
-        its own external_location. Athena picks a random UUID prefix, and DROP
-        TABLE removes only the catalog entry, so the data survives and the next
-        CTAS fails TABLE_ALREADY_EXISTS against an orphan. Read the location off
-        the existing table and delete it.
-      * a failed DROP must be fatal. Ignoring its return state hid a missing
-        glue:DeleteTable grant: the first run worked and every run after failed
-        with a misleading downstream error.
+    Builds `<label>_<day>_v<epoch>` NEXT TO the serving table, repoints the stable view with
+    one CREATE OR REPLACE VIEW, then prunes old versions. There is never a moment with no
+    table to read (DROP + CTAS left one for the length of the build), and a failed build
+    leaves the previous version serving untouched.
     """
+    t0 = time.time()
     catalog = _catalog_columns()
-    table = module.table_name(date_str)
+    # _catalog_columns() skips views, so a hit here is a REAL table of that name. Some sensor
+    # versions emit a raw Zeek log called `asset_classification`; it then owns the name and
+    # the stable view cannot be created. Say so instead of failing three queries later.
+    if label in catalog:
+        print(f"{label}: a raw table named {label} already owns the stable name; skipping")
+        return {'built': False, 'reason': f'name_collision_with_raw_log:{label}'}
+    base = module.table_name(date_str)
     ddl = module.build_ctas(GLUE_DATABASE, date_str, catalog)
     if not ddl:
         print(f"{label}: source tables absent, skipped")
         return {'built': False, 'reason': 'sources_absent'}
-
-    stale_location = None
-    try:
-        existing = glue.get_table(DatabaseName=GLUE_DATABASE, Name=table)['Table']
-        stale_location = existing.get('StorageDescriptor', {}).get('Location')
-    except glue.exceptions.EntityNotFoundException:
-        pass
-
-    _, drop_state, drop_reason = run_athena_query(
-        f"DROP TABLE IF EXISTS {GLUE_DATABASE}.{table}", timeout=120, retries=1)
-    if drop_state != 'SUCCEEDED':
-        print(f"  DROP {table} FAILED: {(drop_reason or '')[:300]}")
-        return {'built': False, 'reason': f"drop_failed: {(drop_reason or '')[:200]}"}
-
-    for _ in range(20):
-        try:
-            glue.get_table(DatabaseName=GLUE_DATABASE, Name=table)
-        except glue.exceptions.EntityNotFoundException:
-            break
-        time.sleep(1.5)
-    else:
-        return {'built': False, 'reason': 'drop_not_visible'}
-
-    if stale_location and stale_location.startswith('s3://'):
-        bucket, _, prefix = stale_location[5:].partition('/')
-        deleted = 0
-        for page in s3.get_paginator('list_objects_v2').paginate(Bucket=bucket, Prefix=prefix):
-            keys = [{'Key': o['Key']} for o in page.get('Contents', [])]
-            if keys:
-                s3.delete_objects(Bucket=bucket, Delete={'Objects': keys})
-                deleted += len(keys)
-        if deleted:
-            print(f"  cleared {deleted} objects from the previous {label} build")
-
+    version = int(time.time())
+    table = build_ctl.versioned_name(base, version)
+    ddl = ddl.replace(f"{GLUE_DATABASE}.{base}", f"{GLUE_DATABASE}.{table}", 1)
+    if table not in ddl:
+        return {'built': False, 'reason': 'ddl_rename_failed'}
     _, state, reason = run_athena_query(ddl, timeout=timeout, retries=1)
     if state != 'SUCCEEDED':
-        print(f"  {label} FAILED: {(reason or '')[:250]}")
+        print(f"  {label} FAILED (previous version keeps serving): {(reason or '')[:250]}")
+        _drop_and_delete(table)
         return {'built': False, 'reason': (reason or '')[:200]}
-
     view = _stable_view_ddl(label, table)
     if not view:
-        print(f"  {label} view skipped: no partition tables")
-        return {'built': True, 'view': False, 'reason': 'no partition tables'}
+        return {'built': True, 'view': False, 'reason': 'no partition tables', 'table': table}
     _, v_state, v_reason = run_athena_query(view, timeout=120, retries=1)
     if v_state != 'SUCCEEDED':
         print(f"  {label} view FAILED: {(v_reason or '')[:200]}")
+        _drop_and_delete(table)      # not serving, do not leave it behind
         return {'built': True, 'view': False, 'reason': (v_reason or '')[:200]}
-    print(f"{label} rebuilt -> {table}")
-    return {'built': True, 'view': True, 'table': table}
+    day = base[len(label) + 1:]
+    for old in build_ctl.prunable(list(_catalog_columns()), label, day, keep=2):
+        _drop_and_delete(old)
+    print(f"{label} built -> {table} in {time.time() - t0:.0f}s")
+    return {'built': True, 'view': True, 'table': table, 'seconds': round(time.time() - t0, 1),
+            'at': time.time()}
 
 
-def dispatch_for_date(date_str):
+def rebuild_asset_classification(date_str):
+    """Materialize asset_classification for one day (blue/green; see _build_versioned)."""
+    return _build_versioned(asset_classification, 'asset_classification', date_str)
+
+
+def _rebuild_materialized(module, label, date_str, timeout=900):
+    return _build_versioned(module, label, date_str, timeout=min(timeout, 600))
+
+
+CYCLE_LEASE_TTL_S = 900
+LOAD_LEASE_TTL_S = 900
+BUILD_RESERVE_S = int(os.environ.get('BUILD_RESERVE_S', '240'))   # time kept back for derived builds
+FALLBACK_DAYS_GRACE_H = 3
+
+
+def _remaining_s(context):
+    try:
+        return context.get_remaining_time_in_millis() / 1000.0
+    except Exception:  # noqa: BLE001 - local runs and tests have no context
+        return 900.0
+
+
+def _watermarks_for(day, log_types):
+    out = {}
+    for lt in ('conn', 'dns', 'ssl', 'http', 'suricata_corelight', 'notice', 'dhcp'):
+        if lt in log_types:
+            ts = get_watermark(lt, day)
+            if ts:
+                out[lt] = ts
+    return out
+
+
+def dispatch_for_date(date_str, context=None):
+    """One refresh cycle for one day.
+
+      1. take the day's cycle lease (a cycle that overruns makes the next one stand down)
+      2. create missing tables, fan out one worker per log type with a run id
+      3. WAIT for the workers: derived tables must be built from THIS cycle's data. They used
+         to be built straight after the fan-out, i.e. from the previous cycle's data, which put
+         a whole extra cycle of lag on everything derived.
+      4. rebuild views, then asset_classification, then entity_context + device_links together
+      5. write meta/<day>.json (data_through, build times, workers still pending)
+    """
+    started = time.time()
+    token = build_ctl.acquire_lease(s3, S3_PARQUET_BUCKET, CTL_BASE, f"cycle-{date_str}", CYCLE_LEASE_TTL_S)
+    if token is None:
+        print(f"cycle for {date_str} already running; standing down")
+        return {'date': date_str, 'status': 'skipped_cycle_running'}
+    try:
+        return _dispatch_locked(date_str, context, started)
+    finally:
+        build_ctl.release_lease(s3, S3_PARQUET_BUCKET, CTL_BASE, f"cycle-{date_str}", token)
+
+
+def _dispatch_locked(date_str, context, started):
     log_types = get_log_types_in_s3(date_str)
     if not log_types:
         print(f"No log types found under s3://{S3_LOG_BUCKET}/{S3_LOG_PREFIX}/{date_str}/")
@@ -802,41 +776,91 @@ def dispatch_for_date(date_str):
     if created:
         existing_tables = get_existing_tables()
 
-    fanned = 0
+    run_id = f"{int(started)}"
+    expected = set()
     for log_type in sorted(log_types):
-        table_name = log_type.replace('-', '_')
-        if table_name not in existing_tables:
+        if log_type.replace('-', '_') not in existing_tables:
             continue
-        invoke_worker(log_type, date_str)
-        fanned += 1
+        invoke_worker(log_type, date_str, run_id)
+        expected.add(log_type)
 
-    # Rebuild AFTER table creation so a brand-new log type is already in the
-    # catalog and gets picked up on the same run that created it.
+    deadline = started + max(30.0, _remaining_s(context) - BUILD_RESERVE_S)
+    waited = build_ctl.wait_for_markers(s3, S3_PARQUET_BUCKET, CTL_BASE, run_id,
+                                        expected, deadline)
+    if waited['pending']:
+        print(f"workers still running at the build point: {waited['pending']}")
+
+    # Read the watermarks BEFORE building, not after. data_through is a promise that every conn
+    # row at or below it is inside the derived tables; a straggler worker that advances the
+    # watermark during the build would make the published cut-off newer than what was built, and
+    # readers starting their live tail there would silently drop those rows.
+    watermarks_at_build = _watermarks_for(date_str, {lt.replace('-', '_') for lt in log_types} | log_types)
+
+    # Rebuild AFTER table creation so a brand-new log type is already in the catalog.
     views = rebuild_derived_views()
     assets = rebuild_asset_classification(date_str)
-    # LAST: entity_context aggregates over alerts, uid_lookup and
-    # asset_classification, so all of those must already be current.
-    entities = _rebuild_materialized(entity_context, 'entity_context', date_str)
-    # device_links reads only raw logs (ssl/ssh/dns/dhcp/known_*), so it does not
-    # depend on the two above and its position here is not load-bearing.
-    links = _rebuild_materialized(device_links, 'device_links', date_str)
+    # entity_context reads alerts, uid_lookup and asset_classification, so it must follow them.
+    # device_links reads only raw logs, so the two run side by side.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+        f_ent = ex.submit(_rebuild_materialized, entity_context, 'entity_context', date_str)
+        f_lnk = ex.submit(_rebuild_materialized, device_links, 'device_links', date_str)
+        f_hf = ex.submit(_rebuild_materialized, host_facts, 'host_facts', date_str)
+        entities, links, hfacts = f_ent.result(), f_lnk.result(), f_hf.result()
+
+    builds = {'asset_classification': assets, 'entity_context': entities, 'device_links': links,
+              'host_facts': hfacts}
+    meta = build_ctl.write_meta(
+        s3, S3_PARQUET_BUCKET, CTL_BASE, date_str,
+        watermarks=watermarks_at_build,
+        builds={k: {kk: v.get(kk) for kk in ('built', 'seconds', 'table', 'reason') if kk in v}
+                for k, v in builds.items()},
+        pending=waited['pending'], started=started)
+
+    try:
+        build_ctl.clear_markers(s3, S3_PARQUET_BUCKET, CTL_BASE, run_id)
+    except Exception as e:  # noqa: BLE001 - bookkeeping must never fail a cycle
+        print(f"  could not clear run markers: {e}")
 
     result = {
         'date': date_str,
         'log_types_found': len(log_types),
         'tables_created': created,
         'table_create_failures': failed_create,
-        'workers_dispatched': fanned,
+        'workers_dispatched': len(expected),
+        'workers_pending': waited['pending'],
         'derived_views': views,
         'asset_classification': assets,
         'entity_context': entities,
         'device_links': links,
+        'host_facts': hfacts,
+        'data_through_utc': meta.get('data_through_utc'),
+        'cycle_seconds': meta.get('cycle_seconds'),
     }
-    print(json.dumps(result))
+    print(json.dumps(result, default=str))
     return result
 
 
-def process_single(log_type, date_str, context):
+def process_single(log_type, date_str, context, run_id=None):
+    # A second worker for the same unit (async retry, or a slow cycle meeting the next) would
+    # read the same watermark and INSERT the same rows twice.
+    lease = f"load-{log_type}-{date_str}"
+    token = build_ctl.acquire_lease(s3, S3_PARQUET_BUCKET, CTL_BASE, lease, LOAD_LEASE_TTL_S)
+    if token is None:
+        return {'status': 'skipped_load_running', 'log_type': log_type, 'date': date_str}
+    try:
+        out = _process_single_locked(log_type, date_str)
+    finally:
+        build_ctl.release_lease(s3, S3_PARQUET_BUCKET, CTL_BASE, lease, token)
+        if run_id:
+            try:
+                build_ctl.write_marker(s3, S3_PARQUET_BUCKET, CTL_BASE,
+                                       run_id, log_type, 'done')
+            except Exception as e:  # noqa: BLE001
+                print(f"  could not write run marker: {e}")
+    return out
+
+
+def _process_single_locked(log_type, date_str):
     existing_tables = get_existing_tables()
     table_name = log_type.replace('-', '_')
     if table_name not in existing_tables:
@@ -845,8 +869,6 @@ def process_single(log_type, date_str, context):
             return {'status': 'table_create_failed', 'log_type': log_type, 'date': date_str}
         existing_tables = get_existing_tables()
     elif reconcile_table_columns(log_type, date_str, existing_tables[table_name]):
-        # Re-read: incremental_load builds its SELECT from the table's column list, so
-        # a column added a moment ago is only populated if we see it now.
         existing_tables = get_existing_tables()
 
     last_ts = get_watermark(log_type, date_str)
@@ -873,7 +895,7 @@ def handler(event, context):
     print(f"Event: {json.dumps(event)}")
 
     if 'log_type' in event and 'date' in event:
-        return process_single(event['log_type'], event['date'], context)
+        return process_single(event['log_type'], event['date'], context, event.get('run_id'))
 
     if 'start_date' in event and 'end_date' in event:
         dispatched = []
@@ -882,5 +904,13 @@ def handler(event, context):
             dispatched.append(d)
         return {'status': 'backfill_dispatched', 'dates': dispatched}
 
-    date_str = event.get('date') or datetime.now(timezone.utc).strftime('%Y-%m-%d')
-    return dispatch_for_date(date_str)
+    if event.get('date'):
+        return dispatch_for_date(event['date'], context)
+
+    # Scheduled run. Today, and yesterday for a few hours after midnight UTC: otherwise the
+    # last hour of every day was never loaded into derived tables (the cycle moved to the new
+    # day and the finished one stayed frozen at its last pre-midnight build).
+    days = build_ctl.days_to_build(datetime.now(timezone.utc), FALLBACK_DAYS_GRACE_H)
+    for extra in days[1:]:
+        invoke_dispatcher(extra)
+    return dispatch_for_date(days[0], context)

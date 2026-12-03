@@ -258,7 +258,7 @@ class TestNoFanOut:
         list would duplicate every edge per MAC observation."""
         macs = _cte(dl.build_device_links_sql(DB, DATE, _catalog()), "macs")
         assert "GROUP BY host_ip" in macs
-        assert "ARBITRARY(" in macs
+        assert "MIN(LOWER(mac))" in macs
 
     def test_evidence_and_link_lists_are_bounded(self):
         """An IP in a 12-way cluster must not produce a cell nobody will read."""
@@ -497,7 +497,7 @@ class TestEvidenceIsForHumans:
 
     def test_link_methods_is_a_machine_readable_comma_list(self):
         clusters = _cte(dl.build_device_links_sql(DB, DATE, _catalog()), "clusters")
-        assert "ARRAY_JOIN(ARRAY_SORT(ARRAY_AGG(DISTINCT e.method)), ',')" in clusters
+        assert "ARRAY_JOIN(ARRAY_SORT(ARRAY_AGG(DISTINCT e.method ORDER BY e.method)), ',')" in clusters
 
     def test_fingerprints_are_truncated_in_evidence(self):
         """A full 32-hex ja3 in prose is unreadable; 8 characters is enough for an

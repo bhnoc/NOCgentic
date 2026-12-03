@@ -8,6 +8,7 @@
 #
 #   ./lambda/deploy.sh                 # deploy to the show function
 #   ./lambda/deploy.sh --dev           # deploy to the dev twin
+#   ./lambda/deploy.sh --europe        # deploy to the Black Hat Europe 26 function
 #   ./lambda/deploy.sh --dry-run       # build the zip, change nothing
 #
 # The two functions share ONE code artifact and differ only by env vars (see
@@ -23,6 +24,7 @@ DRY_RUN=false
 for arg in "$@"; do
     case "$arg" in
         --dev)     FUNCTION="blackhatnoc-athena-refresh-dev" ;;
+        --europe)  FUNCTION="blackhatnoc-europe26-athena-refresh" ;;
         --dry-run) DRY_RUN=true ;;
         *) echo "unknown flag: $arg" >&2; exit 2 ;;
     esac

@@ -476,8 +476,8 @@ WITH hosts AS (
          ROUND(SUM(mb_in) / 1048576.0, 3) AS mb_in,
          MIN(ts_datetime) AS first_seen,
          MAX(ts_datetime) AS last_seen,
-         ARBITRARY(network_name) AS network_name,
-         ARBITRARY(room_name) AS room_name
+         MIN(network_name) AS network_name,
+         MIN(room_name) AS room_name
   FROM (
     SELECT id_orig_h AS ip, dt, ts_datetime,
            {_BYTES.format(col='orig_bytes')} AS mb_out,
@@ -502,8 +502,8 @@ WITH hosts AS (
         parts.append(f""",
 dev AS (
   SELECT host_ip AS ip,
-         ARBITRARY(mac) AS mac,
-         ARBITRARY(vendor_mac) AS vendor_mac
+         MIN(mac) AS mac,
+         MIN(vendor_mac) AS vendor_mac
   FROM {database}.known_devices
   WHERE dt = '{date_str}' AND host_ip IS NOT NULL
   GROUP BY host_ip
@@ -528,7 +528,7 @@ dh AS (
     SELECT ip, hostname, {_HOST_NORM.format(col='hostname')} AS hostname_norm
     FROM (
       SELECT assigned_addr AS ip, host_name AS hostname,
-             ROW_NUMBER() OVER (PARTITION BY assigned_addr ORDER BY COUNT(*) DESC) AS rn
+             ROW_NUMBER() OVER (PARTITION BY assigned_addr ORDER BY COUNT(*) DESC, host_name) AS rn
       FROM {database}.dhcp
       WHERE dt = '{date_str}' AND assigned_addr IS NOT NULL
         AND host_name IS NOT NULL AND host_name NOT IN ('', '-')
@@ -612,7 +612,7 @@ ua AS (
          NULLIF({device_case}, 'unknown') AS ua_device
   FROM (
     SELECT id_orig_h AS ip, user_agent,
-           ROW_NUMBER() OVER (PARTITION BY id_orig_h ORDER BY COUNT(*) DESC) AS rn
+           ROW_NUMBER() OVER (PARTITION BY id_orig_h ORDER BY COUNT(*) DESC, user_agent) AS rn
     FROM {database}.http
     WHERE dt = '{date_str}' AND user_agent IS NOT NULL AND user_agent <> ''
     GROUP BY id_orig_h, user_agent
@@ -669,7 +669,7 @@ org AS (
              WHEN server_name LIKE '%.okta.com'
                THEN REPLACE(server_name, '.okta.com', '')
            END AS org_name,
-           ROW_NUMBER() OVER (PARTITION BY id_orig_h ORDER BY COUNT(*) DESC) AS rn
+           ROW_NUMBER() OVER (PARTITION BY id_orig_h ORDER BY COUNT(*) DESC, server_name) AS rn
     FROM {database}.ssl
     WHERE dt = '{date_str}'
       AND (server_name LIKE '%.sharepoint.com' OR server_name LIKE '%.okta.com')
@@ -678,7 +678,7 @@ org AS (
 ),
 mgmt AS (
   SELECT id_orig_h AS ip,
-         ARRAY_JOIN(ARRAY_AGG(DISTINCT server_name), ',') AS mgmt_tooling
+         ARRAY_JOIN(ARRAY_AGG(DISTINCT server_name ORDER BY server_name), ',') AS mgmt_tooling
   FROM {database}.ssl
   WHERE dt = '{date_str}' AND ({mgmt_pred})
   GROUP BY id_orig_h
