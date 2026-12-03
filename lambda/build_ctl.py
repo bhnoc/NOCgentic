@@ -222,6 +222,10 @@ def write_meta(s3, bucket, prefix, day: str, *, watermarks: dict, builds: dict, 
         # The honest freshness figure: the newest event the conn table has loaded. Quiet log
         # types legitimately trail it, so they are listed rather than folded into one number.
         "data_through_utc": iso(conn) if conn else None,
+        # Epoch seconds, exact. Readers start their live tail at `ts > data_through_ts`: every
+        # conn row at or below it was loaded before the derived tables were built, every row
+        # above it was not. A string timestamp truncated to the second cannot say that.
+        "data_through_ts": float(conn) if conn else None,
         "watermarks_utc": {k: iso(v) for k, v in sorted(watermarks.items())},
         "builds": builds, "workers_pending": pending,
     }

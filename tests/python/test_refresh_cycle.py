@@ -125,6 +125,7 @@ def test_meta_publishes_data_through_from_conn_not_the_slowest_table():
     m = c.write_meta(s3, B, P, "2026-08-05", watermarks={"conn": 1786057199.0, "notice": 1786000000.0},
                      builds={}, pending=[], started=1786057200.0, now=1786057260.0)
     assert m["data_through_utc"] == "2026-08-06 22:59:59" and m["cycle_seconds"] == 60.0
+    assert m["data_through_ts"] == 1786057199.0
     assert json.loads(s3.objs[c.meta_key(P, "2026-08-05")][0])["watermarks_utc"]["notice"].startswith("2026-08-06")
 
 
