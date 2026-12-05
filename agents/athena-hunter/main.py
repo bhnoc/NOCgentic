@@ -1435,6 +1435,32 @@ SYSTEM_PROMPT = (
 )
 
 
+_ANALYSIS_SQL_MAX = 1200
+
+
+def _sql_for_analysis(sql: str, limit: int = _ANALYSIS_SQL_MAX) -> str:
+    """The SQL as the analysis model reads it.
+
+    This used to be `sql[:300]`. A longer-winded model writes explicit column lists, so the cut
+    landed inside the time bounds ("... AND ts <= 1796484" after "ts >= 1796398340"), and the
+    analysis model concluded the window was invalid and discarded a correct empty result.
+    Never cut mid-token: drop the SELECT list first (the part that adds length and no meaning),
+    and only as a last resort cut at a word boundary with a visible marker.
+    """
+    s = " ".join((sql or "").split())
+    if len(s) <= limit:
+        return s
+    import re as _re
+    m = _re.match(r"(?is)^(\s*SELECT\s+)(.*?)(\s+FROM\s+.*)$", s)
+    if m:
+        short = f"{m.group(1)}...{m.group(3)}"
+        if len(short) <= limit:
+            return short
+        s = short
+    cut = s[:limit].rsplit(" ", 1)[0]
+    return cut + " ...[truncated]"
+
+
 async def llm_analyze(
     query: str, context: dict[str, Any], lane: str | None = None,
 ) -> tuple[str, float]:
@@ -1447,7 +1473,7 @@ async def llm_analyze(
         # Build context string from query results
         results_str = ""
         for qr in context.get("query_results", []):
-            results_str += f"\n**SQL:** `{qr['sql'][:300]}`\n"
+            results_str += f"\n**SQL:** `{_sql_for_analysis(qr['sql'])}`\n"
             results_str += f"**Rows:** {qr['row_count']} | **Time:** {qr['execution_time_ms']}ms | **Scanned:** {qr['data_scanned_mb']}MB\n"
             # Include first N rows as JSON
             sample = qr["rows"][:50]
