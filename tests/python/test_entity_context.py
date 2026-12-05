@@ -1818,3 +1818,36 @@ class TestInventorySource:
         """No inventory: the same columns come back as NULLs, so readers never see a schema change."""
         sql = ec.build_entity_context_sql(DB, DATE, _ec_cat(asset_classification=_RAW_AC))
         assert "CAST(NULL AS VARCHAR) hostname" in sql and "CAST(NULL AS VARCHAR) os_name" in sql
+
+
+class TestKnownUsersColumnName:
+    """Old tables call it `user_`, tables made since (Europe 2026) keep `user`. A fixed name made the
+    whole entity_context build fail COLUMN_NOT_FOUND on whichever lake used the other one."""
+
+    def _sql(self, col):
+        return ec.build_entity_context_sql(
+            DB, DATE, _ec_cat(known_users={"host_ip", col, "protocol", "dt"}))
+
+    def test_old_scheme_user_underscore(self):
+        sql = self._sql("user_")
+        assert 'DISTINCT "user_"' in sql and 'DISTINCT "user" ' not in sql
+
+    def test_new_scheme_plain_user_is_quoted_because_it_is_reserved(self):
+        sql = self._sql("user")
+        assert 'DISTINCT "user" ORDER BY "user"' in sql and 'AND "user" IS NOT NULL' in sql
+        assert "DISTINCT user " not in sql, "unquoted `user` is the CURRENT_USER function in Trino"
+
+    def test_both_present_prefers_the_underscore_form(self):
+        assert ec._user_col({"known_users": {"user", "user_"}}) == "user_"
+
+    def test_neither_present_skips_the_source_instead_of_failing(self):
+        sql = ec.build_entity_context_sql(DB, DATE, _ec_cat(known_users={"host_ip", "protocol", "dt"}))
+        assert "ku AS" not in sql and "CAST(NULL AS VARCHAR) observed_users" in sql
+
+    @pytest.mark.parametrize("col", ["user_", "user"])
+    def test_device_links_handles_both_names(self, col):
+        import device_links as dl
+        cat = {"known_users": {"host_ip", col, "dt"}}
+        sql = dl.build_device_links_sql(DB, DATE, cat)
+        assert sql is not None, "an account source alone is enough to build edges"
+        assert f'LOWER("{col}")' in sql and "known_users" in sql

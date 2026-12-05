@@ -267,12 +267,16 @@ def build_device_links_sql(database: str, date_str: str, tables: dict[str, set])
             " || ' (' || CAST(a.share AS VARCHAR) || ' IPs)'", "medium-high",
             max_ips=_CAST_MAX_IPS))
 
-    if havecol("known_users", ("host_ip", "user_")):
+    # `user_` (tables made under the old reserved-word rename) or `user` (made since): see
+    # entity_context._user_col. Quoted, because `user` is a reserved word.
+    ucol = next((c for c in ("user_", "user") if havecol("known_users", ("host_ip", c))), None)
+    if ucol:
         # Corroboration only: an account can be shared between people, which makes
         # it weaker evidence than one device's fingerprint.
-        sources.append(("acct", f"""  SELECT DISTINCT host_ip ip, LOWER(user_) fp
+        uq = f'"{ucol}"'
+        sources.append(("acct", f"""  SELECT DISTINCT host_ip ip, LOWER({uq}) fp
   FROM {database}.known_users
-  WHERE dt = '{date_str}' AND host_ip IS NOT NULL AND {_present('user_')}"""))
+  WHERE dt = '{date_str}' AND host_ip IS NOT NULL AND {_present(uq)}"""))
         blocks.append(_edges(
             "acct", "shared_account",
             "'same account ' || a.fp || ' on both IPs'", "medium",
