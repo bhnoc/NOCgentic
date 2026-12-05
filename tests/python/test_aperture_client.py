@@ -58,9 +58,9 @@ def _ok_openai(text="ok"):
 # Model variable + family routing
 # ---------------------------------------------------------------------------
 
-def test_default_model_is_a_sol():
-    assert ac.default_model() == "gpt-6.2-sol"
-    assert "sol" in ac.DEFAULT_MODEL
+def test_default_model_is_luna_the_cheapest():
+    assert ac.default_model() == "gpt-6-luna"
+    assert "luna" in ac.DEFAULT_MODEL
 
 
 def test_model_is_a_variable(monkeypatch):
@@ -86,7 +86,8 @@ def test_base_url_tolerates_a_trailing_v1(monkeypatch):
 # What we send
 # ---------------------------------------------------------------------------
 
-async def test_sol_request_uses_max_completion_tokens_and_no_temperature():
+async def test_sol_request_uses_max_completion_tokens_and_no_temperature(monkeypatch):
+    monkeypatch.setenv("APERTURE_MODEL", "gpt-6.2-sol")
     seen = _install(lambda r: _ok_openai("hi"))
     res = await ac.complete("sys", "user", max_tokens=300, temperature=0.1)
     body = json.loads(seen[0].content)
@@ -100,7 +101,6 @@ async def test_sol_request_uses_max_completion_tokens_and_no_temperature():
 
 
 async def test_luna_runs_with_reasoning_off_and_may_set_temperature(monkeypatch):
-    monkeypatch.setenv("APERTURE_MODEL", "gpt-6-luna")
     seen = _install(lambda r: _ok_openai())
     await ac.complete("", "u", temperature=0.2)
     body = json.loads(seen[0].content)
@@ -193,7 +193,7 @@ async def test_llm_complete_defaults_to_aperture_and_needs_no_key(monkeypatch):
     out = await llm_client.llm_complete("s", "u", max_tokens=50, temperature=0.1)
     assert out == "from sol"
     m = llm_client.get_last_llm_metrics()
-    assert m["provider"] == "aperture" and m["model"] == "gpt-6.2-sol"
+    assert m["provider"] == "aperture" and m["model"] == "gpt-6-luna"
     assert m["input_tokens"] == 10 and m["output_tokens"] == 4
 
 
@@ -208,6 +208,8 @@ async def test_an_explicit_provider_still_overrides(monkeypatch):
 def test_a_per_call_model_beats_the_variable(monkeypatch):
     monkeypatch.setenv("APERTURE_MODEL", "gpt-6.2-sol")
     assert llm_client.resolve_lane("cloud", "prose")[1] == "gpt-6.2-sol"
+    monkeypatch.delenv("APERTURE_MODEL")
+    assert llm_client.resolve_lane("cloud", "prose")[1] == "gpt-6-luna"
 
 
 def test_cloud_lane_reports_the_aperture_model(monkeypatch):

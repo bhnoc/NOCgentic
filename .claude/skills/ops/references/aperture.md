@@ -8,7 +8,7 @@ by being on the tailnet. `LLM_PROVIDER=aperture` is the default.
 |---|---|
 | Client | `agents/shared/aperture_client.py` (wire formats, retries, learned parameter drops) |
 | Provider switch | `agents/shared/llm_client.py` (`LLM_PROVIDER`, cloud lane) |
-| Model variable | `APERTURE_MODEL` in `.env.s3`; default `gpt-6.2-sol` |
+| Model variable | `APERTURE_MODEL` in `.env.s3`; default `gpt-6-luna` |
 | Gateway URL | `APERTURE_BASE_URL` (default in the code and compose file) |
 | Tailnet join | `ops/tailscale/` -> `tailscale-join.service`, runs at every boot |
 

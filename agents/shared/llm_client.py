@@ -26,7 +26,7 @@ Environment variables:
     APERTURE_BASE_URL   Aperture tailnet gateway. Default https://ai.taileb6e.ts.net. No API key:
                         the host joins the tailnet and Aperture holds the provider credentials.
     APERTURE_MODEL      ANY model Aperture serves (a Sol, Claude, Gemini, Grok...). Default
-                        gpt-6.2-sol. See agents/shared/aperture_client.py for the wire formats.
+                        gpt-6-luna. See agents/shared/aperture_client.py for the wire formats.
     GEMINI_API_KEY      Google Gemini API key (only for LLM_PROVIDER=gemini)
     OPENROUTER_API_KEY  OpenRouter API key
     GEMINI_MODEL        default: gemini-3.5-flash-lite
