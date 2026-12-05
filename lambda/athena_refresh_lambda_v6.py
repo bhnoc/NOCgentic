@@ -286,6 +286,14 @@ def columns_for_fields(fields):
     seen = {'ts_datetime'}
     for field in fields:
         col_name = sanitize_column_name(field)
+        # `dt` is the partition column on every table, so a raw field of that name makes
+        # CREATE TABLE die with "Column repeated in partitioning columns" and the whole
+        # log type never appears. `stepping` ships one (a time interval). Store it as
+        # `dt_`: resolve_field_index already binds a trailing-underscore column to the
+        # bare field, so the loader reads it with no other change, and the partition
+        # keeps its name.
+        if col_name == 'dt':
+            col_name = 'dt_'
         # Two raw fields can sanitize to the same name (e.g. `id.orig_h` and
         # `id-orig_h`). A duplicate column makes CREATE TABLE fail, so keep the
         # first and skip the rest rather than losing the whole table.

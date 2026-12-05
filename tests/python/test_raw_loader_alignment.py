@@ -408,3 +408,52 @@ class TestPathPredicateIsAnchored:
         sql = _capture_insert(refresh, "conn", cols, _schemas())
         assert 'REGEXP_LIKE("$path"' in sql
         assert "'/conn_[0-9]{8}_'" in sql
+
+
+class TestAFieldNamedDtDoesNotCollideWithThePartition:
+    """`stepping` ships a raw field called `dt` (a time interval). `dt` is also the
+    partition column of every table, so the CREATE died with "Column repeated in
+    partitioning columns" on EVERY refresh and that log type never appeared. The fix is
+    in the generator, so the next never-seen log type with a `dt` field is covered too."""
+
+    _FIELDS = ["ts", "dt", "uid1", "uid2", "direct"]
+
+    def test_the_column_is_renamed_so_it_cannot_clash(self, refresh):
+        names = [c for c, _ in refresh.columns_for_fields(self._FIELDS)]
+        assert "dt" not in names and "dt_" in names
+
+    def test_the_other_columns_are_untouched(self, refresh):
+        names = [c for c, _ in refresh.columns_for_fields(self._FIELDS)]
+        assert names == ["ts_datetime", "ts", "dt_", "uid1", "uid2", "direct"]
+
+    def test_the_loader_still_reads_the_raw_dt_field(self, refresh):
+        """dt_ must bind to raw position 2 via the trailing-underscore fallback, or the
+        value would load as NULL for every row."""
+        fmap = {refresh.sanitize_column_name(f): i + 1 for i, f in enumerate(self._FIELDS)}
+        assert refresh.resolve_field_index(fmap, "dt_") == 2
+
+    def test_create_ddl_has_dt_only_as_the_partition(self, refresh):
+        sent = []
+        real_s, real_q = refresh.get_schema_from_raw, refresh.run_athena_query
+        try:
+            refresh.get_schema_from_raw = lambda lt, d: self._FIELDS
+            refresh.run_athena_query = lambda q, **k: (sent.append(q), ("qid", "SUCCEEDED", None))[1]
+            assert refresh.create_new_table("stepping", "2026-12-05")
+        finally:
+            refresh.get_schema_from_raw, refresh.run_athena_query = real_s, real_q
+        ddl = sent[0]
+        cols, part = ddl.split("PARTITIONED BY", 1)
+        assert "`dt` " not in cols, "a data column named dt would clash with the partition"
+        assert "`dt_` string" in cols and "(dt string)" in part
+
+    def test_an_existing_table_with_the_column_is_not_altered_again(self, refresh):
+        existing = [("ts_datetime", "string"), ("ts", "DOUBLE"), ("dt_", "string")]
+        real_s, real_q = refresh.get_schema_from_raw, refresh.run_athena_query
+        sent = []
+        try:
+            refresh.get_schema_from_raw = lambda lt, d: ["ts", "dt"]
+            refresh.run_athena_query = lambda q, **k: (sent.append(q), ("qid", "SUCCEEDED", None))[1]
+            assert refresh.reconcile_table_columns("stepping", "2026-12-05", existing) == []
+        finally:
+            refresh.get_schema_from_raw, refresh.run_athena_query = real_s, real_q
+        assert not sent
