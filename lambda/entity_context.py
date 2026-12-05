@@ -408,6 +408,21 @@ def _sw_part(col: str) -> str:
     return f"NULLIF(NULLIF(TRY_CAST({col} AS VARCHAR), '-'), '')"
 
 
+def _user_col(tables: dict[str, set]) -> str | None:
+    """The account-name column of known_users: `user_` or `user`.
+
+    Tables created under the old reserved-word scheme (USA 2026) call it `user_`; tables created
+    since the backtick-quoting change (Europe 2026) keep the real name `user`. Reading a fixed
+    name made the build fail COLUMN_NOT_FOUND on whichever lake used the other one. Prefer the
+    trailing-underscore form when both exist, matching resolve_field_index in the loader.
+    """
+    cols = tables.get("known_users", ())
+    for c in ("user_", "user"):
+        if c in cols:
+            return c
+    return None
+
+
 def _inventory_source(tables: dict[str, set], date_str: str) -> str | None:
     """The relation entity_context reads host inventory from, or None.
 
@@ -502,17 +517,20 @@ def build_entity_context_sql(database: str, date_str: str, tables: dict[str, set
 )""")
         parts.append(("al", "ip"))
 
-    if have("known_users"):
+    uc = _user_col(tables)
+    if have("known_users") and uc:
         # Observed account names. The highest-value identity signal in the data and
         # the most sensitive: an analyst asking "who is on this host" gets a real
         # answer. Sparse by nature (6 hosts today), so expect nulls.
+        # `user` is a reserved word in Trino, so the column is always quoted.
+        q = f'"{uc}"'
         ctes.append(f"""ku AS (
   SELECT host_ip ip,
-         ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT user_ ORDER BY user_), 1, {_TOP_N}), ',') observed_users,
-         COUNT(DISTINCT user_) user_count,
+         ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT {q} ORDER BY {q}), 1, {_TOP_N}), ',') observed_users,
+         COUNT(DISTINCT {q}) user_count,
          ARRAY_JOIN(SLICE(ARRAY_AGG(DISTINCT protocol ORDER BY protocol), 1, {_TOP_N}), ',') user_protocols
   FROM {database}.known_users
-  WHERE dt = '{date_str}' AND host_ip IS NOT NULL AND user_ IS NOT NULL
+  WHERE dt = '{date_str}' AND host_ip IS NOT NULL AND {q} IS NOT NULL
   GROUP BY host_ip
 )""")
         parts.append(("ku", "ip"))
