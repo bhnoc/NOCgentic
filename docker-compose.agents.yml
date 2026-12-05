@@ -119,6 +119,9 @@ services:
       - OTEL_SERVICE_NAME=bhnocgentic-orchestrator
       # Public event-edition label (display only). Nation + year, e.g. "USA 2027".
       - EVENT_EDITION=${EVENT_EDITION:-USA 2026}
+      # In-scope address plan for THIS show (comma-separated IPv4 CIDRs). Replaces the built-in
+      # USA list when set. Empty = the built-in list. See agents/shared/ipscope.py.
+      - SCOPE_CIDRS=${SCOPE_CIDRS:-}
       # The venue's wall clock. Unlike EVENT_EDITION this is NOT display branding:
       # the dt partition is a UTC calendar day, so "today" has to be resolved
       # against the analyst's local day or every same-day count truncates once the
@@ -193,6 +196,9 @@ services:
       - TRACE_S3_REGION=${TRACE_S3_REGION:-us-east-2}
       - OTEL_SERVICE_NAME=bhnocgentic-alert-triage
       - EVENT_EDITION=${EVENT_EDITION:-USA 2026}
+      # In-scope address plan for THIS show (comma-separated IPv4 CIDRs). Replaces the built-in
+      # USA list when set. Empty = the built-in list. See agents/shared/ipscope.py.
+      - SCOPE_CIDRS=${SCOPE_CIDRS:-}
       # The venue's wall clock. Unlike EVENT_EDITION this is NOT display branding:
       # the dt partition is a UTC calendar day, so "today" has to be resolved
       # against the analyst's local day or every same-day count truncates once the
@@ -263,6 +269,9 @@ services:
       - TRACE_S3_REGION=${TRACE_S3_REGION:-us-east-2}
       - OTEL_SERVICE_NAME=bhnocgentic-athena-hunter
       - EVENT_EDITION=${EVENT_EDITION:-USA 2026}
+      # In-scope address plan for THIS show (comma-separated IPv4 CIDRs). Replaces the built-in
+      # USA list when set. Empty = the built-in list. See agents/shared/ipscope.py.
+      - SCOPE_CIDRS=${SCOPE_CIDRS:-}
       # The venue's wall clock. Unlike EVENT_EDITION this is NOT display branding:
       # the dt partition is a UTC calendar day, so "today" has to be resolved
       # against the analyst's local day or every same-day count truncates once the
@@ -333,6 +342,9 @@ services:
       - TRACE_S3_REGION=${TRACE_S3_REGION:-us-east-2}
       - OTEL_SERVICE_NAME=bhnocgentic-deter
       - EVENT_EDITION=${EVENT_EDITION:-USA 2026}
+      # In-scope address plan for THIS show (comma-separated IPv4 CIDRs). Replaces the built-in
+      # USA list when set. Empty = the built-in list. See agents/shared/ipscope.py.
+      - SCOPE_CIDRS=${SCOPE_CIDRS:-}
       # The venue's wall clock. Unlike EVENT_EDITION this is NOT display branding:
       # the dt partition is a UTC calendar day, so "today" has to be resolved
       # against the analyst's local day or every same-day count truncates once the
@@ -429,6 +441,9 @@ services:
       - TRACE_S3_REGION=${TRACE_S3_REGION:-us-east-2}
       - OTEL_SERVICE_NAME=bhnocgentic-thousandeyes-analyst
       - EVENT_EDITION=${EVENT_EDITION:-USA 2026}
+      # In-scope address plan for THIS show (comma-separated IPv4 CIDRs). Replaces the built-in
+      # USA list when set. Empty = the built-in list. See agents/shared/ipscope.py.
+      - SCOPE_CIDRS=${SCOPE_CIDRS:-}
       # The venue's wall clock. Unlike EVENT_EDITION this is NOT display branding:
       # the dt partition is a UTC calendar day, so "today" has to be resolved
       # against the analyst's local day or every same-day count truncates once the

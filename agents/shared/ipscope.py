@@ -22,6 +22,7 @@ deciding with `ipaddress` containment makes that class of bug impossible.
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 from typing import Any, Iterable
 
@@ -50,8 +51,41 @@ _CONFERENCE_CIDRS: tuple[str, ...] = (
     "192.168.128.0/18",
 )
 
-IN_SCOPE_NETWORKS: tuple[ipaddress.IPv4Network, ...] = tuple(
-    ipaddress.ip_network(c) for c in _CONFERENCE_CIDRS
+
+
+def _networks_from_env(raw: str) -> tuple[ipaddress.IPv4Network, ...]:
+    """Parse SCOPE_CIDRS: comma or whitespace separated IPv4 CIDRs.
+
+    Fails LOUDLY on anything it cannot parse. A scope list is a security control, so a
+    typo must stop the service rather than quietly fall back to another show's ranges
+    (which would hide the wrong hosts) or to an empty list (which would hide them all).
+    """
+    nets = []
+    for token in re.split(r"[,\s]+", raw.strip()):
+        if not token:
+            continue
+        try:
+            net = ipaddress.ip_network(token, strict=True)
+        except ValueError as exc:
+            raise ValueError(f"SCOPE_CIDRS has an invalid entry {token!r}: {exc}") from None
+        if net.version != 4:
+            raise ValueError(f"SCOPE_CIDRS entry {token!r} is not IPv4")
+        nets.append(net)
+    if not nets:
+        raise ValueError("SCOPE_CIDRS is set but contains no networks")
+    return tuple(nets)
+
+
+# SCOPE_CIDRS, when set, REPLACES the built-in list (it does not add to it): the venue's
+# address plan is per show, and ranges from the last show that are not this show's are
+# exactly what must stay hidden. Unset = the USA 2026 plan above, so existing boxes are
+# unchanged. Set it in .env.s3 for each show; compose passes it to every agent.
+_ENV_SCOPE = os.environ.get("SCOPE_CIDRS", "").strip()
+
+IN_SCOPE_NETWORKS: tuple[ipaddress.IPv4Network, ...] = (
+    _networks_from_env(_ENV_SCOPE)
+    if _ENV_SCOPE
+    else tuple(ipaddress.ip_network(c) for c in _CONFERENCE_CIDRS)
 )
 
 # Any dotted quad. Intentionally broad: candidates are parsed and range-checked
