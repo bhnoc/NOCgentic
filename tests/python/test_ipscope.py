@@ -293,3 +293,83 @@ class TestConferenceNetworkOnly:
     def test_unparseable_input_is_not_a_conference_network(self):
         assert not is_conference_network("not-an-ip")
         assert not is_conference_network("")
+
+
+# ---------------------------------------------------------------------------
+# Per-show scope: SCOPE_CIDRS replaces the built-in (USA) list
+# ---------------------------------------------------------------------------
+
+import importlib.util as _ilu
+import os as _os
+
+_IPSCOPE_PATH = _os.path.join(_os.path.dirname(__file__), "..", "..", "agents", "shared", "ipscope.py")
+
+# Black Hat Europe 2026, as supplied by the NOC lead: 19 training classrooms plus the
+# venue-wide General WiFi. Nothing else on 10.220 is in scope.
+_EUROPE_CIDRS = ",".join([f"10.220.{n}.0/24" for n in range(32, 51)] + ["192.168.128.0/18"])
+
+
+def _fresh_ipscope(monkeypatch, scope):
+    if scope is None:
+        monkeypatch.delenv("SCOPE_CIDRS", raising=False)
+    else:
+        monkeypatch.setenv("SCOPE_CIDRS", scope)
+    spec = _ilu.spec_from_file_location("ipscope_fresh", _IPSCOPE_PATH)
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class TestPerShowScope:
+    def test_unset_keeps_the_builtin_usa_plan(self, monkeypatch):
+        m = _fresh_ipscope(monkeypatch, None)
+        assert m.is_in_scope("10.220.40.7") and m.is_in_scope("10.220.100.1")
+
+    def test_set_replaces_rather_than_adds(self, monkeypatch):
+        m = _fresh_ipscope(monkeypatch, _EUROPE_CIDRS)
+        assert len(m.IN_SCOPE_NETWORKS) == 20
+        # 10.220.100.x is in the USA plan but is NOT a Europe classroom: it must hide.
+        assert not m.is_in_scope("10.220.100.1")
+
+    @pytest.mark.parametrize("ip", ["10.220.32.5", "10.220.50.254", "10.220.41.75",
+                                    "192.168.128.1", "192.168.191.254", "192.168.150.9"])
+    def test_europe_classrooms_and_wifi_are_visible(self, monkeypatch, ip):
+        assert _fresh_ipscope(monkeypatch, _EUROPE_CIDRS).is_in_scope(ip)
+
+    @pytest.mark.parametrize("ip", [
+        "10.220.31.5", "10.220.51.5",                     # just outside the classroom block
+        "10.220.199.121", "10.220.250.9", "10.220.251.9",  # infrastructure seen in the lake
+        "10.220.10.4", "10.220.152.7", "10.220.154.7",
+        "172.16.16.5",                                     # a resolver user, not venue scope
+        "192.168.127.255", "192.168.192.1",                # either side of the /18
+        "127.0.0.1", "169.254.169.254",
+    ])
+    def test_everything_else_private_is_hidden(self, monkeypatch, ip):
+        assert not _fresh_ipscope(monkeypatch, _EUROPE_CIDRS).is_in_scope(ip)
+
+    def test_public_addresses_still_show(self, monkeypatch):
+        m = _fresh_ipscope(monkeypatch, _EUROPE_CIDRS)
+        assert m.is_in_scope("8.8.8.8") and m.is_in_scope("208.67.222.222")
+
+    def test_conference_network_follows_the_list(self, monkeypatch):
+        m = _fresh_ipscope(monkeypatch, _EUROPE_CIDRS)
+        assert m.is_conference_network("10.220.44.9")
+        assert not m.is_conference_network("10.220.199.9")
+        assert not m.is_conference_network("8.8.8.8")
+
+    def test_redaction_uses_the_list(self, monkeypatch):
+        m = _fresh_ipscope(monkeypatch, _EUROPE_CIDRS)
+        out = m.redact_text("a 10.220.44.9 b 10.220.199.9 c 172.16.16.5")
+        assert "10.220.44.9" in out
+        assert "10.220.199.9" not in out and "172.16.16.5" not in out
+
+    def test_whitespace_and_comma_separators_both_work(self, monkeypatch):
+        m = _fresh_ipscope(monkeypatch, "10.220.32.0/24  10.220.33.0/24,\n192.168.128.0/18")
+        assert len(m.IN_SCOPE_NETWORKS) == 3
+
+    @pytest.mark.parametrize("bad", ["10.220.32.0/24,notacidr", "10.220.32.5/24",
+                                     "fd00::/8", ",,"])
+    def test_a_bad_list_stops_the_service_instead_of_guessing(self, monkeypatch, bad):
+        """A typo must not fall back to another show's ranges, nor to an empty list."""
+        with pytest.raises(ValueError):
+            _fresh_ipscope(monkeypatch, bad)

@@ -153,3 +153,14 @@ def test_deter_agent_is_not_published_to_the_host():
     deter_block = content.split("\n  deter:\n", 1)[1].split("\n  thousandeyes-analyst:", 1)[0]
     assert "expose:" in deter_block
     assert "ports:" not in deter_block
+
+
+def test_every_service_that_filters_by_scope_gets_the_show_scope():
+    """SCOPE_CIDRS must reach every container that imports ipscope.
+
+    Absent, that container silently falls back to the built-in USA plan: it would show a
+    different set of hosts than its neighbours (or hide the real venue) with no error.
+    """
+    envs = _parse_compose_service_envs(ROOT / "docker-compose.agents.yml")
+    for svc in ("orchestrator", "alert-triage", "athena-hunter", "deter", "thousandeyes-analyst"):
+        assert "SCOPE_CIDRS" in envs.get(svc, set()), f"{svc} is missing SCOPE_CIDRS"
