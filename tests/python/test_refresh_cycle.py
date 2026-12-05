@@ -201,14 +201,67 @@ def test_failed_build_leaves_the_serving_table_alone(refresh, monkeypatch):
     assert dropped and dropped[0].startswith("entity_context_2026_08_05_v"), "the half-built table is cleaned up"
 
 
-def test_a_raw_log_that_owns_the_stable_name_is_reported_not_built_over(refresh, monkeypatch):
-    mod = type("M", (), {"table_name": staticmethod(lambda d: "asset_classification_2026_04_21"),
-                         "build_ctas": staticmethod(lambda db, d, cat: "CREATE TABLE x AS SELECT 1")})
+def _ac_module(day="2026_12_05"):
+    return type("M", (), {
+        "table_name": staticmethod(lambda d: f"asset_classification_{d.replace('-', '_')}"),
+        "build_ctas": staticmethod(lambda db, d, cat:
+                                   f"CREATE TABLE {db}.asset_classification_{d.replace('-', '_')} AS SELECT 1")})
+
+
+def test_a_raw_asset_log_does_not_stop_the_derived_build_it_moves_to_a_new_name(refresh, monkeypatch):
+    """Europe 2026: the sensor emits a RAW `asset_classification` (ip, device_type, brand...; no
+    hostname). The derived build used to be skipped, so entity_context read the raw table and failed
+    COLUMN_NOT_FOUND every cycle. It now serves as `asset_classification_derived`."""
+    cats = [{"asset_classification": {"ip", "device_type", "dt"}, "conn": {"dt"}}]
+    monkeypatch.setattr(refresh, "_catalog_columns", lambda: cats[0])
+    ran = []
+    monkeypatch.setattr(refresh, "run_athena_query",
+                        lambda q, timeout=0, retries=0: (ran.append(q) or ("i", "SUCCEEDED", None)))
+    monkeypatch.setattr(refresh, "_stable_view_ddl", lambda stable, table: f"VIEW {stable} <- {table}")
+    r = refresh._build_versioned(_ac_module(), "asset_classification", "2026-12-05")
+    assert r["built"] is True and r["stable"] == "asset_classification_derived"
+    assert "asset_classification_derived_2026_12_05_v" in ran[0], "CTAS targets the new name"
+    assert "asset_classification_2026_12_05" not in ran[0].replace("asset_classification_derived_2026_12_05", "")
+    assert ran[1].startswith("VIEW asset_classification_derived <- asset_classification_derived_2026_12_05_v")
+    assert not any("DROP" in q and " asset_classification " in q for q in ran), "the raw table is untouched"
+
+
+def test_the_raw_table_is_never_dropped_or_overwritten(refresh, monkeypatch):
     monkeypatch.setattr(refresh, "_catalog_columns", lambda: {"asset_classification": {"ip", "dt"}})
     ran = []
+    monkeypatch.setattr(refresh, "run_athena_query", lambda q, **k: (ran.append(q) or ("i", "SUCCEEDED", None)))
+    monkeypatch.setattr(refresh, "_stable_view_ddl", lambda s, t: "V")
+    dropped = []
+    monkeypatch.setattr(refresh, "_drop_and_delete", lambda t: dropped.append(t))
+    refresh._build_versioned(_ac_module(), "asset_classification", "2026-12-05")
+    assert "asset_classification" not in dropped
+    assert not any(q.startswith("DROP") for q in ran)
+
+
+def test_no_raw_log_means_the_normal_name_is_used(refresh, monkeypatch):
+    monkeypatch.setattr(refresh, "_catalog_columns", lambda: {"conn": {"dt"}})
+    monkeypatch.setattr(refresh, "run_athena_query", lambda q, **k: ("i", "SUCCEEDED", None))
+    monkeypatch.setattr(refresh, "_stable_view_ddl", lambda s, t: "V")
+    r = refresh._build_versioned(_ac_module(), "asset_classification", "2026-12-05")
+    assert r["built"] is True and r["stable"] == "asset_classification"
+
+
+def test_other_labels_still_report_a_collision_instead_of_moving(refresh, monkeypatch):
+    """Only labels we know how to relocate move. entity_context/device_links/host_facts keep the old
+    skip, because a reader of those names would not know to look for a renamed one."""
+    mod = type("M", (), {"table_name": staticmethod(lambda d: "entity_context_2026_12_05"),
+                         "build_ctas": staticmethod(lambda db, d, cat: "CREATE TABLE x AS SELECT 1")})
+    monkeypatch.setattr(refresh, "_catalog_columns", lambda: {"entity_context": {"ip", "dt"}})
+    ran = []
     monkeypatch.setattr(refresh, "run_athena_query", lambda *a, **k: ran.append(a) or ("i", "SUCCEEDED", None))
-    r = refresh._build_versioned(mod, "asset_classification", "2026-04-21")
+    r = refresh._build_versioned(mod, "entity_context", "2026-12-05")
     assert r["built"] is False and r["reason"].startswith("name_collision_with_raw_log") and not ran
+
+
+def test_derived_stable_name_only_moves_a_collided_known_label(refresh):
+    assert refresh.derived_stable_name("asset_classification", {"asset_classification": set()}) == "asset_classification_derived"
+    assert refresh.derived_stable_name("asset_classification", {"conn": set()}) == "asset_classification"
+    assert refresh.derived_stable_name("entity_context", {"entity_context": set()}) == "entity_context"
 
 
 def test_markers_are_cleared_after_a_cycle():

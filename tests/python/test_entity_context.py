@@ -1761,3 +1761,60 @@ class TestOwnerNameIsUnchangedByTheFallbacks:
     def test_the_stopword_list_is_untouched(self):
         for w in ("conference", "apple tv", "chromecast", "printer", "guest"):
             assert w in ec._OWNER_STOPWORDS, w
+
+
+# ---------------------------------------------------------------------------
+# Which relation supplies host inventory (Europe 2026: a raw `asset_classification` log)
+# ---------------------------------------------------------------------------
+
+_RAW_AC = {"ip", "confidence", "mac", "vendor_mac", "device_type", "type_name", "brand",
+           "model", "os_name", "sources", "dt"}            # the sensor's log: NO hostname
+
+
+def _ec_cat(**tables):
+    base = {"alerts": {"orig_h", "alert_type", "alert_name", "severity", "ts_datetime", "dt"},
+            "uid_lookup": {"uid", "orig_h", "log_type", "dt"}}
+    base.update(tables)
+    return base
+
+
+class TestInventorySource:
+    def test_a_raw_log_without_hostname_is_never_read(self):
+        """The bug: MIN(hostname) over the raw log is COLUMN_NOT_FOUND and kills the whole build."""
+        sql = ec.build_entity_context_sql(DB, DATE, _ec_cat(asset_classification=_RAW_AC))
+        assert "ac AS" not in sql and "MIN(hostname)" not in sql
+
+    def test_the_derived_build_is_used_when_the_raw_log_owns_the_name(self):
+        cat = _ec_cat(asset_classification=_RAW_AC,
+                      **{"asset_classification_derived_2026_08_01_v1796494162": {"ip", "hostname", "dt"}})
+        sql = ec.build_entity_context_sql(DB, DATE, cat)
+        assert "FROM testdb.asset_classification_derived\n" in sql and "MIN(hostname)" in sql
+
+    def test_a_blue_green_only_catalog_still_finds_the_inventory(self):
+        """Builds are now `<stable>_<day>_v<epoch>`; matching only the bare day name lost the
+        inventory in any lake with no pre-blue/green tables."""
+        cat = _ec_cat(**{"asset_classification_2026_08_01_v1796494162": {"ip", "hostname", "dt"}})
+        sql = ec.build_entity_context_sql(DB, DATE, cat)
+        assert "FROM testdb.asset_classification\n" in sql
+
+    def test_the_old_unversioned_table_still_works(self):
+        cat = _ec_cat(**{"asset_classification_2026_08_01": {"ip", "hostname", "dt"}})
+        assert "FROM testdb.asset_classification\n" in ec.build_entity_context_sql(DB, DATE, cat)
+
+    def test_a_real_table_with_the_columns_is_accepted(self):
+        sql = ec.build_entity_context_sql(DB, DATE, _ec_cat(asset_classification={"ip", "hostname", "dt"}))
+        assert "FROM testdb.asset_classification\n" in sql
+
+    def test_another_days_table_is_not_evidence_for_this_day(self):
+        cat = _ec_cat(**{"asset_classification_2026_07_31_v5": {"ip", "hostname", "dt"}})
+        assert "ac AS" not in ec.build_entity_context_sql(DB, DATE, cat)
+
+    def test_the_derived_name_wins_over_a_raw_log(self):
+        assert ec._inventory_source({"asset_classification": {"ip", "hostname"},
+                                     "asset_classification_derived_2026_08_01_v3": {"ip"}},
+                                    DATE) == "asset_classification_derived"
+
+    def test_entity_context_columns_stay_stable_without_an_inventory(self):
+        """No inventory: the same columns come back as NULLs, so readers never see a schema change."""
+        sql = ec.build_entity_context_sql(DB, DATE, _ec_cat(asset_classification=_RAW_AC))
+        assert "CAST(NULL AS VARCHAR) hostname" in sql and "CAST(NULL AS VARCHAR) os_name" in sql
