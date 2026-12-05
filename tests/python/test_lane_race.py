@@ -184,9 +184,9 @@ class TestLaneLabel:
 
     def test_cloud_lane_is_aperture_for_both_roles_by_default(self, monkeypatch):
         monkeypatch.setattr(llm_client, "LLM_PROVIDER", "aperture")
-        monkeypatch.setenv("APERTURE_MODEL", "gpt-6.2-sol")
+        monkeypatch.delenv("APERTURE_MODEL", raising=False)
         for role in ("sqlgen", "prose"):
-            assert llm_client.resolve_lane("cloud", role) == ("aperture", "gpt-6.2-sol"), role
+            assert llm_client.resolve_lane("cloud", role) == ("aperture", "gpt-6-luna"), role
 
     def test_cloud_lane_keeps_gemini_on_a_gemini_box(self, monkeypatch):
         monkeypatch.setattr(llm_client, "LLM_PROVIDER", "gemini")

@@ -21,9 +21,9 @@ every model call.
 
 Env:
     APERTURE_BASE_URL          default https://ai.taileb6e.ts.net  (a trailing /v1 is tolerated)
-    APERTURE_MODEL             default gpt-6.2-sol
+    APERTURE_MODEL             default gpt-6-luna
     APERTURE_REASONING_EFFORT  auto (default) | none | low | medium | high | xhigh
-                               auto = low for reasoning models, none for *luna*
+                               auto = none for *luna* (the default model), low otherwise
     APERTURE_TIMEOUT           seconds per attempt, default 120
 """
 
@@ -40,7 +40,7 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "gpt-6.2-sol"
+DEFAULT_MODEL = "gpt-6-luna"
 
 _RETRYABLE = (429, 500, 502, 503, 504)
 _BACKOFF_S = (1.5, 4.0, 9.0)
@@ -66,7 +66,7 @@ _FALLBACK_PRICES: dict[str, tuple[float, float]] = {
     "gpt-6.1-terra": (1.0, 5.0),
     "gpt-6-sol": (2.0, 10.0),
     "gpt-6.1-sol": (2.0, 10.0),
-    "gpt-6.2-sol": (2.0, 10.0),
+    "gpt-6-luna": (2.0, 10.0),
     "global.anthropic.claude-haiku-5-5": (0.10, 0.50),
     "global.anthropic.claude-sonnet-5-5": (2.0, 10.0),
     "global.anthropic.claude-opus-5-5": (4.0, 20.0),

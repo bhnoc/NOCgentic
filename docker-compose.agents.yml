@@ -19,7 +19,7 @@ services:
       # .claude/skills/ops/references/aperture.md before a show.
       # APERTURE_MODEL is the one knob: any model Aperture serves (Sol, Claude, Gemini, Grok).
       - APERTURE_BASE_URL=${APERTURE_BASE_URL:-https://ai.taileb6e.ts.net}
-      - APERTURE_MODEL=${APERTURE_MODEL:-gpt-6.2-sol}
+      - APERTURE_MODEL=${APERTURE_MODEL:-gpt-6-luna}
       - APERTURE_REASONING_EFFORT=${APERTURE_REASONING_EFFORT:-auto}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
       # Local model (AQLight = fine-tuned Qwen2.5-Coder-7B NL->SQL, served on the box
@@ -157,7 +157,7 @@ services:
       # .claude/skills/ops/references/aperture.md before a show.
       # APERTURE_MODEL is the one knob: any model Aperture serves (Sol, Claude, Gemini, Grok).
       - APERTURE_BASE_URL=${APERTURE_BASE_URL:-https://ai.taileb6e.ts.net}
-      - APERTURE_MODEL=${APERTURE_MODEL:-gpt-6.2-sol}
+      - APERTURE_MODEL=${APERTURE_MODEL:-gpt-6-luna}
       - APERTURE_REASONING_EFFORT=${APERTURE_REASONING_EFFORT:-auto}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
       - LOCAL_LLM_BASE_URL=${LOCAL_LLM_BASE_URL:-http://host.docker.internal:8080/v1}
@@ -225,7 +225,7 @@ services:
       # .claude/skills/ops/references/aperture.md before a show.
       # APERTURE_MODEL is the one knob: any model Aperture serves (Sol, Claude, Gemini, Grok).
       - APERTURE_BASE_URL=${APERTURE_BASE_URL:-https://ai.taileb6e.ts.net}
-      - APERTURE_MODEL=${APERTURE_MODEL:-gpt-6.2-sol}
+      - APERTURE_MODEL=${APERTURE_MODEL:-gpt-6-luna}
       - APERTURE_REASONING_EFFORT=${APERTURE_REASONING_EFFORT:-auto}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
       # athena-hunter is AQLight's home: NL->SQL is exactly what it was trained for.
@@ -308,7 +308,7 @@ services:
       # .claude/skills/ops/references/aperture.md before a show.
       # APERTURE_MODEL is the one knob: any model Aperture serves (Sol, Claude, Gemini, Grok).
       - APERTURE_BASE_URL=${APERTURE_BASE_URL:-https://ai.taileb6e.ts.net}
-      - APERTURE_MODEL=${APERTURE_MODEL:-gpt-6.2-sol}
+      - APERTURE_MODEL=${APERTURE_MODEL:-gpt-6-luna}
       - APERTURE_REASONING_EFFORT=${APERTURE_REASONING_EFFORT:-auto}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
       - LOCAL_LLM_BASE_URL=${LOCAL_LLM_BASE_URL:-http://host.docker.internal:8080/v1}
@@ -405,7 +405,7 @@ services:
       # .claude/skills/ops/references/aperture.md before a show.
       # APERTURE_MODEL is the one knob: any model Aperture serves (Sol, Claude, Gemini, Grok).
       - APERTURE_BASE_URL=${APERTURE_BASE_URL:-https://ai.taileb6e.ts.net}
-      - APERTURE_MODEL=${APERTURE_MODEL:-gpt-6.2-sol}
+      - APERTURE_MODEL=${APERTURE_MODEL:-gpt-6-luna}
       - APERTURE_REASONING_EFFORT=${APERTURE_REASONING_EFFORT:-auto}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
       - LOCAL_LLM_BASE_URL=${LOCAL_LLM_BASE_URL:-http://host.docker.internal:8080/v1}
