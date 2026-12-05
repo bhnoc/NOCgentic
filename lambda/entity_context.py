@@ -21,6 +21,8 @@ here collapses to one row per host before anything is joined.
 
 from __future__ import annotations
 
+import re
+
 import tool_taxonomy
 
 # Alert-name prefixes that are informational telemetry, not detections. The live
@@ -406,6 +408,32 @@ def _sw_part(col: str) -> str:
     return f"NULLIF(NULLIF(TRY_CAST({col} AS VARCHAR), '-'), '')"
 
 
+def _inventory_source(tables: dict[str, set], date_str: str) -> str | None:
+    """The relation entity_context reads host inventory from, or None.
+
+    In order of preference:
+      1. `asset_classification_derived`: served under that name when a RAW sensor log called
+         `asset_classification` owns the plain name (see athena_refresh_lambda_v6).
+      2. `asset_classification`, when this day has a built partition table. The stable name is
+         a VIEW, and views are not in the catalog, so the day's table is the evidence. Builds
+         are blue/green, so that table is `..._<day>_v<epoch>`; matching only the bare
+         `..._<day>` meant a lake with no pre-blue/green tables silently lost the inventory.
+      3. A real table named `asset_classification` that has the columns we read. A raw sensor
+         log of that name has `ip` but no `hostname`, and reading it fails the whole build.
+    """
+    day = re.escape(date_str.replace("-", "_"))
+    daily = lambda stable: any(  # noqa: E731
+        re.fullmatch(rf"{re.escape(stable)}_{day}(?:_v\d+)?", t) for t in tables)
+    if daily("asset_classification_derived"):
+        return "asset_classification_derived"
+    if daily("asset_classification"):
+        return "asset_classification"
+    cols = tables.get("asset_classification", ())
+    if "ip" in cols and "hostname" in cols:
+        return "asset_classification"
+    return None
+
+
 def build_entity_context_sql(database: str, date_str: str, tables: dict[str, set]) -> str | None:
     """One row per host_ip for `date_str`, merging every entity-shaped source.
 
@@ -426,7 +454,8 @@ def build_entity_context_sql(database: str, date_str: str, tables: dict[str, set
     # (cte alias, ip column) in the order they get folded together
     parts: list[tuple[str, str]] = []
 
-    if have("asset_classification") or have("asset_classification_" + date_str.replace("-", "_")):
+    ac_src = _inventory_source(tables, date_str)
+    if ac_src:
         # PIN THE PARTITION. The stable `asset_classification` name is a VIEW that
         # UNIONs every retained day, not a pointer at today -- it was widened so that a
         # `WHERE dt = <older day>` stopped returning zero rows, and this CTE was the one
@@ -446,7 +475,7 @@ def build_entity_context_sql(database: str, date_str: str, tables: dict[str, set
          SUM(connections) connections, SUM(mb_in) mb_in, SUM(mb_out) mb_out,
          MIN(first_seen) first_seen, MAX(last_seen) last_seen,
          MIN(confidence) id_confidence
-  FROM {database}.asset_classification
+  FROM {database}.{ac_src}
   WHERE dt = '{date_str}'
   GROUP BY ip
 )""")

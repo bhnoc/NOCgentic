@@ -123,6 +123,7 @@ _RE_DB_QUALIFIER = re.compile(
 _TABLES_WITHOUT_TS = frozenset({
     "entity_context",
     "asset_classification",
+    "asset_classification_derived",
     "device_links",
     "dhcp_fp_lite",
     "corelight_ml_metrics",

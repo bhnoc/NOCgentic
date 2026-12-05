@@ -663,6 +663,22 @@ def _drop_and_delete(table):
                 s3.delete_objects(Bucket=bucket, Delete={'Objects': keys})
 
 
+# Derived tables whose stable name a RAW sensor log can also claim. Corelight sensors on newer
+# versions emit a raw `asset_classification` log (ip, device_type, brand, model, os_name; no
+# hostname). When that happens the derived build moves to `<label>_derived` instead of being
+# skipped, because skipping left every reader of the derived columns (entity_context) with
+# nothing, or worse with the raw table and a COLUMN_NOT_FOUND on every cycle.
+_RENAME_ON_COLLISION = ('asset_classification',)
+
+
+def derived_stable_name(label, catalog):
+    """The stable name a derived build serves under: `label`, or `<label>_derived` when a real
+    (non-view) table already owns `label` and the label is one we know how to move."""
+    if label in catalog and label in _RENAME_ON_COLLISION:
+        return f"{label}_derived"
+    return label
+
+
 def _build_versioned(module, label, date_str, timeout=600):
     """Blue/green build of one per-day derived table.
 
@@ -676,17 +692,21 @@ def _build_versioned(module, label, date_str, timeout=600):
     # _catalog_columns() skips views, so a hit here is a REAL table of that name. Some sensor
     # versions emit a raw Zeek log called `asset_classification`; it then owns the name and
     # the stable view cannot be created. Say so instead of failing three queries later.
-    if label in catalog:
+    stable = derived_stable_name(label, catalog)
+    if label in catalog and stable == label:
         print(f"{label}: a raw table named {label} already owns the stable name; skipping")
         return {'built': False, 'reason': f'name_collision_with_raw_log:{label}'}
-    base = module.table_name(date_str)
+    if stable != label:
+        print(f"{label}: a raw table owns the name; serving the derived build as {stable}")
+    orig_base = module.table_name(date_str)
+    base = stable + orig_base[len(label):]
     ddl = module.build_ctas(GLUE_DATABASE, date_str, catalog)
     if not ddl:
         print(f"{label}: source tables absent, skipped")
         return {'built': False, 'reason': 'sources_absent'}
     version = int(time.time())
     table = build_ctl.versioned_name(base, version)
-    ddl = ddl.replace(f"{GLUE_DATABASE}.{base}", f"{GLUE_DATABASE}.{table}", 1)
+    ddl = ddl.replace(f"{GLUE_DATABASE}.{orig_base}", f"{GLUE_DATABASE}.{table}", 1)
     if table not in ddl:
         return {'built': False, 'reason': 'ddl_rename_failed'}
     _, state, reason = run_athena_query(ddl, timeout=timeout, retries=1)
@@ -694,7 +714,7 @@ def _build_versioned(module, label, date_str, timeout=600):
         print(f"  {label} FAILED (previous version keeps serving): {(reason or '')[:250]}")
         _drop_and_delete(table)
         return {'built': False, 'reason': (reason or '')[:200]}
-    view = _stable_view_ddl(label, table)
+    view = _stable_view_ddl(stable, table)
     if not view:
         return {'built': True, 'view': False, 'reason': 'no partition tables', 'table': table}
     _, v_state, v_reason = run_athena_query(view, timeout=120, retries=1)
@@ -702,12 +722,12 @@ def _build_versioned(module, label, date_str, timeout=600):
         print(f"  {label} view FAILED: {(v_reason or '')[:200]}")
         _drop_and_delete(table)      # not serving, do not leave it behind
         return {'built': True, 'view': False, 'reason': (v_reason or '')[:200]}
-    day = base[len(label) + 1:]
-    for old in build_ctl.prunable(list(_catalog_columns()), label, day, keep=2):
+    day = base[len(stable) + 1:]
+    for old in build_ctl.prunable(list(_catalog_columns()), stable, day, keep=2):
         _drop_and_delete(old)
     print(f"{label} built -> {table} in {time.time() - t0:.0f}s")
-    return {'built': True, 'view': True, 'table': table, 'seconds': round(time.time() - t0, 1),
-            'at': time.time()}
+    return {'built': True, 'view': True, 'table': table, 'stable': stable,
+            'seconds': round(time.time() - t0, 1), 'at': time.time()}
 
 
 def rebuild_asset_classification(date_str):
