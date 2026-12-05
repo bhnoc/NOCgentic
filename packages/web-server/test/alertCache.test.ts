@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { alertCache, scrubString, type RawAlert } from '../src/services/alertCache';
+import { __setScopeForTest, parseScope } from '../src/services/scope';
 
 function rawAlert(overrides: Partial<RawAlert> = {}): RawAlert {
   return {
@@ -20,13 +21,62 @@ beforeEach(() => {
   }
 });
 
-describe('scrubString restricted-subnet scrub (sweep-4 lo-1)', () => {
-  it('rewrites a restricted octet to the .69 decoy', () => {
-    expect(scrubString('10.220.199.5')).toBe('10.220.69.5');
+const EUROPE = [
+  ...Array.from({ length: 19 }, (_, i) => `10.220.${32 + i}.0/24`),
+  '192.168.128.0/18',
+];
+
+describe('scrubString redacts every internal address outside the show scope', () => {
+  let restore: () => void;
+  beforeEach(() => { restore = __setScopeForTest(EUROPE); });
+  afterEach(() => restore());
+
+  it('redacts an internal address that is not in scope', () => {
+    expect(scrubString('10.220.199.5')).toBe('[OUT-OF-SCOPE-IP]');
+    expect(scrubString('172.16.16.9')).toBe('[OUT-OF-SCOPE-IP]');
+    expect(scrubString('10.220.10.4 to 10.220.152.7')).toBe('[OUT-OF-SCOPE-IP] to [OUT-OF-SCOPE-IP]');
   });
 
-  it('leaves a non-restricted 10.220.x address untouched', () => {
+  it('keeps classroom and General WiFi addresses', () => {
     expect(scrubString('10.220.42.5')).toBe('10.220.42.5');
+    expect(scrubString('192.168.137.58')).toBe('192.168.137.58');
+  });
+
+  it('keeps public addresses (threat actors, C2, intel)', () => {
+    expect(scrubString('seen 45.83.193.150 and 208.67.222.222')).toBe('seen 45.83.193.150 and 208.67.222.222');
+  });
+
+  it('the boundaries of the plan are exact', () => {
+    expect(scrubString('10.220.31.5')).toBe('[OUT-OF-SCOPE-IP]');
+    expect(scrubString('10.220.32.5')).toBe('10.220.32.5');
+    expect(scrubString('10.220.50.5')).toBe('10.220.50.5');
+    expect(scrubString('10.220.51.5')).toBe('[OUT-OF-SCOPE-IP]');
+    expect(scrubString('192.168.127.255')).toBe('[OUT-OF-SCOPE-IP]');
+    expect(scrubString('192.168.192.1')).toBe('[OUT-OF-SCOPE-IP]');
+  });
+
+  it('leaves non-addresses alone', () => {
+    expect(scrubString('version 1.2.3.400 build')).toBe('version 1.2.3.400 build');
+  });
+});
+
+describe('the built-in plan (SCOPE_CIDRS unset) is the USA venue', () => {
+  it('keeps a USA classroom and hides the old restricted octets', () => {
+    const restore = __setScopeForTest(null);
+    try {
+      expect(scrubString('10.220.42.5')).toBe('10.220.42.5');
+      expect(scrubString('10.220.199.5')).toBe('[OUT-OF-SCOPE-IP]');
+      expect(scrubString('10.220.12.5')).toBe('[OUT-OF-SCOPE-IP]');
+    } finally { restore(); }
+  });
+});
+
+describe('parseScope fails loudly rather than guessing', () => {
+  it.each(['10.220.32.0/24,notacidr', '10.220.32.5/24', '10.220.32.0/33'])('rejects %s', (bad) => {
+    expect(() => parseScope(bad)).toThrow();
+  });
+  it('rejects a set-but-empty list', () => {
+    expect(() => parseScope(',,')).toThrow();
   });
 });
 
@@ -56,7 +106,7 @@ describe('alertCache dequeue id-scrub (sweep-4 lo-1)', () => {
     expect(out).not.toBeNull();
     // The restricted third octet (199) must not survive in the id.
     expect(out!.id).not.toContain('10.220.199.');
-    expect(out!.id).toBe('x|10.220.69.5|ts');
+    expect(out!.id).toBe('x|[OUT-OF-SCOPE-IP]|ts');
   });
 
   it('scrubs restricted IPs in srcIp/dstIp too', () => {
@@ -65,8 +115,8 @@ describe('alertCache dequeue id-scrub (sweep-4 lo-1)', () => {
     );
 
     const out = alertCache.dequeue();
-    expect(out!.srcIp).toBe('10.220.69.5');
-    expect(out!.dstIp).toBe('10.220.69.9');
+    expect(out!.srcIp).toBe('[OUT-OF-SCOPE-IP]');
+    expect(out!.dstIp).toBe('[OUT-OF-SCOPE-IP]');
   });
 });
 

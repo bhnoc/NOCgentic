@@ -1,3 +1,4 @@
+import { scopeCidrsForClient } from './services/scope';
 import Fastify from 'fastify';
 import fastifyRateLimit from '@fastify/rate-limit';
 import fastifyWebsocket from '@fastify/websocket';
@@ -164,6 +165,8 @@ async function main() {
   // same time get different opening questions. Always >= 2 network-quality.
   server.get('/api/v1/config', async () => ({
     eventLabel: EVENT_LABEL,
+    // null = the built-in plan; alertHints.js uses it to avoid building chips around restricted hosts.
+    scopeCidrs: scopeCidrsForClient(),
     starterHints: pickStarterHints(),
   }));
 

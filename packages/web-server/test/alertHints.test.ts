@@ -27,10 +27,11 @@ const sandbox: {
   buildTriageQuery: (a: unknown) => string;
   alertHintIsSafe: (h: unknown) => boolean;
   MAX_HUNT_HINTS: number;
+  setAlertScope: (cidrs: string[] | null) => void;
 } = Object.create(null);
 // eslint-disable-next-line @typescript-eslint/no-implied-eval
 new Function('globalThis', source)(sandbox);
-const { buildAlertHuntHints, buildTriageQuery, alertHintIsSafe, MAX_HUNT_HINTS } = sandbox;
+const { buildAlertHuntHints, buildTriageQuery, alertHintIsSafe, MAX_HUNT_HINTS, setAlertScope } = sandbox;
 
 const alert = (over: Alert = {}): Alert => ({
   id: 'a1',
@@ -91,6 +92,14 @@ describe('buildAlertHuntHints', () => {
       const hints = buildAlertHuntHints(alert({ srcIp: ip, dstIp: ip }), 8);
       expect(hints.join(' ')).not.toContain(ip);
       expect(hints.length).toBeGreaterThan(0); // degrades to generic, never empty
+    }
+  });
+
+  it('builds no hint around an internal address outside the plan', () => {
+    for (const ip of ['10.220.12.44', '10.220.199.44', '172.16.16.9', '192.168.1.5', '10.0.0.7']) {
+      const hints = buildAlertHuntHints(alert({ srcIp: ip, dstIp: ip }), 8);
+      expect(hints.join(' ')).not.toContain(ip);
+      expect(hints.length).toBeGreaterThan(0);
     }
   });
 
@@ -232,6 +241,12 @@ describe('alertHintIsSafe', () => {
     expect(alertHintIsSafe('Show activity from 10.220.65.7')).toBe(true);
   });
 
+  it('rejects any internal address outside the plan, not just the old USA octets', () => {
+    expect(alertHintIsSafe('Show activity from 172.16.16.9')).toBe(false);
+    expect(alertHintIsSafe('Show activity from 10.220.199.4')).toBe(false);
+    expect(alertHintIsSafe('Show activity from 45.83.193.150')).toBe(true);
+  });
+
   it('rejects refusal, off-topic and vendor text', () => {
     expect(alertHintIsSafe('How do I hack this host?')).toBe(false);
     expect(alertHintIsSafe('Tell me a joke about port scans')).toBe(false);
@@ -316,5 +331,40 @@ describe('buildTriageQuery', () => {
         }
       }
     }
+  });
+});
+
+describe('a per-show plan from /api/v1/config replaces the default', () => {
+  const EUROPE = [...Array.from({ length: 19 }, (_, i) => `10.220.${32 + i}.0/24`), '192.168.128.0/18'];
+  // The sandbox is shared, so always put the default back.
+  const useDefault = () => setAlertScope(['10.220.30.0/25', ...Array.from({ length: 42 }, (_, i) => `10.220.${31 + i}.0/24`),
+    ...Array.from({ length: 74 }, (_, i) => `10.220.${74 + i}.0/24`), '192.168.128.0/18']);
+
+  it('allows a classroom and refuses a USA-only range', () => {
+    setAlertScope(EUROPE);
+    try {
+      expect(alertHintIsSafe('Show activity from 10.220.44.9')).toBe(true);
+      expect(alertHintIsSafe('Show activity from 192.168.150.2')).toBe(true);
+      expect(alertHintIsSafe('Show activity from 10.220.100.9')).toBe(false);   // USA plan, not Europe
+      expect(alertHintIsSafe('Show activity from 10.220.199.9')).toBe(false);
+    } finally { useDefault(); }
+  });
+
+  it('builds a hunt hint around an in-scope classroom host', () => {
+    setAlertScope(EUROPE);
+    try {
+      expect(buildAlertHuntHints(alert({ srcIp: '10.220.44.9' }), 8).join(' ')).toContain('10.220.44.9');
+    } finally { useDefault(); }
+  });
+
+  it('ignores an unparseable plan instead of emptying the scope', () => {
+    setAlertScope(['10.220.44.0/24', 'garbage']);
+    expect(alertHintIsSafe('Show activity from 10.220.42.5')).toBe(true); // default still in force
+  });
+
+  it('ignores null/empty (no config from the server)', () => {
+    setAlertScope(null);
+    setAlertScope([]);
+    expect(alertHintIsSafe('Show activity from 10.220.42.5')).toBe(true);
   });
 });

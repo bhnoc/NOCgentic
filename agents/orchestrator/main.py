@@ -159,23 +159,13 @@ sanitize = sanitize_for_llm
 # decoy subnet (10.220.69.0/24) before they reach end users.
 # ---------------------------------------------------------------------------
 
-# Third-octet values that belong to restricted subnets:
-#   10.220.12.0/22  → 12, 13, 14, 15
-#   10.220.150.0/24 → 150
-#   10.220.152.0/24 → 152
-#   10.220.153.0/24 → 153
-#   10.220.154.0/24 → 154
-#   10.220.199.0/24 → 199
-_RESTRICTED_OCTETS = {12, 13, 14, 15, 150, 152, 153, 154, 199}
-_RESTRICTED_IP_RE  = re.compile(r"\b10\.220\.(\d{1,3})\.(\d{1,3})\b")
-_DECOY_THIRD_OCTET = 69  # target for rewrites
-
-# NOTE: the decoy rewrite below is retained but DISABLED. The ipscope allowlist
-# already excludes every restricted octet, so a restricted address is redacted
-# before any decoy rewrite could apply — leaving both active would mean an
-# address was first rewritten to a plausible-looking .69 host and then shown,
-# which is worse than redacting. Kept because the deception layer may be wanted
-# later; re-enable by restoring the _mask_ip call in sanitize_output_text().
+# What is "restricted": any INTERNAL address (RFC1918, loopback, link-local, CGNAT) that is not
+# one of this show's in-scope ranges (SCOPE_CIDRS, see agents/shared/ipscope.py). It used to be a
+# hand-kept list of USA third octets; it is now the complement of the allowlist, so a show needs
+# one list and an address nobody thought of is restricted rather than open.
+#
+# Output side: ipscope.redact_text() already replaces every restricted address with
+# [OUT-OF-SCOPE-IP], so no decoy rewrite is needed (the old .69 decoy is gone).
 
 # Zone-name scrubbing — re-label these areas as generic "internal".
 # Case-insensitive so lowercase "tools"/"registration" can't evade the scrub.
@@ -212,29 +202,11 @@ _SERVICE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 
 
 def query_touches_restricted(query: str) -> bool:
-    """True if the raw query references an IP inside any restricted subnet."""
-    for m in _RESTRICTED_IP_RE.finditer(query or ""):
-        try:
-            if int(m.group(1)) in _RESTRICTED_OCTETS:
-                return True
-        except ValueError:
-            pass
-    # Also treat references to restricted zone names as restricted-intent.
-    if _ZONE_RE.search(query or ""):
+    """True if the raw query references a restricted internal address or a restricted zone."""
+    if ipscope.text_touches_restricted(query or ""):
         return True
-    return False
-
-
-def _mask_ip(match: re.Match) -> str:
-    """Rewrite a 10.220.<restricted>.X IP → 10.220.69.X; leave others untouched."""
-    try:
-        third = int(match.group(1))
-    except ValueError:
-        return match.group(0)
-    if third not in _RESTRICTED_OCTETS:
-        return match.group(0)
-    host = match.group(2) or "0"
-    return f"10.220.{_DECOY_THIRD_OCTET}.{host}"
+    # Also treat references to restricted zone names as restricted-intent.
+    return bool(_ZONE_RE.search(query or ""))
 
 
 def sanitize_output_text(text: str) -> str:
@@ -248,8 +220,6 @@ def sanitize_output_text(text: str) -> str:
     # already did this; skipping it here meant a credential in an error message
     # reached the user intact.
     text = credscrub.scrub_secrets(text)
-    # Decoy rewrite disabled — superseded by the ipscope allowlist (see above).
-    # text = _RESTRICTED_IP_RE.sub(_mask_ip, text)
     text = ipscope.redact_text(text)
     text = _ZONE_RE.sub("internal", text)
     for pat, repl in _SERVICE_PATTERNS:

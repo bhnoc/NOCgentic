@@ -1231,7 +1231,8 @@
     try {
       const resp = await fetch('/api/v1/config', { signal: AbortSignal.timeout(3000) });
       if (!resp.ok) return;
-      const { eventLabel, starterHints } = await resp.json();
+      const { eventLabel, starterHints, scopeCidrs } = await resp.json();
+      if (typeof setAlertScope === 'function') setAlertScope(scopeCidrs);
       renderStarterHints(starterHints);
       if (!eventLabel) return;
       const banner = document.getElementById('event-label');
