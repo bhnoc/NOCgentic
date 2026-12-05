@@ -497,6 +497,8 @@ services:
       - ALLOWED_ORIGIN=${ALLOWED_ORIGIN:-https://ng.bhnoc.com,https://ngremote.bhnoc.com}
       # Public event-edition label shown in the UI (served via /api/v1/config).
       - EVENT_EDITION=${EVENT_EDITION:-USA 2026}
+      # In-scope address plan; anything internal outside it is redacted. See agents/shared/ipscope.py.
+      - SCOPE_CIDRS=${SCOPE_CIDRS:-}
       # The venue's wall clock. Unlike EVENT_EDITION this is NOT display branding:
       # the dt partition is a UTC calendar day, so "today" has to be resolved
       # against the analyst's local day or every same-day count truncates once the

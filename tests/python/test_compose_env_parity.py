@@ -162,5 +162,5 @@ def test_every_service_that_filters_by_scope_gets_the_show_scope():
     different set of hosts than its neighbours (or hide the real venue) with no error.
     """
     envs = _parse_compose_service_envs(ROOT / "docker-compose.agents.yml")
-    for svc in ("orchestrator", "alert-triage", "athena-hunter", "deter", "thousandeyes-analyst"):
+    for svc in ("orchestrator", "alert-triage", "athena-hunter", "deter", "thousandeyes-analyst", "web-server"):
         assert "SCOPE_CIDRS" in envs.get(svc, set()), f"{svc} is missing SCOPE_CIDRS"

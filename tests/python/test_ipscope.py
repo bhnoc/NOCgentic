@@ -373,3 +373,60 @@ class TestPerShowScope:
         """A typo must not fall back to another show's ranges, nor to an empty list."""
         with pytest.raises(ValueError):
             _fresh_ipscope(monkeypatch, bad)
+
+
+# ---------------------------------------------------------------------------
+# "Restricted" is the complement of the allowlist (no second, hand-kept list)
+# ---------------------------------------------------------------------------
+
+class TestRestrictedIsTheComplement:
+    @pytest.fixture
+    def m(self, monkeypatch):
+        return _fresh_ipscope(monkeypatch, _EUROPE_CIDRS)
+
+    @pytest.mark.parametrize("ip", [
+        "10.220.199.121", "10.220.12.5", "10.220.152.7", "10.220.250.9", "10.220.100.1",
+        "10.0.0.5", "172.16.16.5", "172.31.255.1", "192.168.1.1", "192.168.127.255",
+        "127.0.0.1", "169.254.169.254", "100.64.0.1",
+    ])
+    def test_internal_and_not_in_plan_is_restricted(self, m, ip):
+        assert m.is_restricted(ip)
+
+    @pytest.mark.parametrize("ip", ["10.220.32.1", "10.220.50.254", "192.168.128.1", "192.168.191.254"])
+    def test_in_plan_is_not_restricted(self, m, ip):
+        assert not m.is_restricted(ip)
+
+    @pytest.mark.parametrize("ip", ["8.8.8.8", "45.83.193.150", "208.67.222.222", "0.0.0.0", "224.0.0.251", "nonsense", ""])
+    def test_public_and_non_addresses_are_not_restricted(self, m, ip):
+        assert not m.is_restricted(ip)
+
+    def test_text_scan_finds_a_restricted_address(self, m):
+        assert m.text_touches_restricted("what is on 10.220.12.5 right now")
+        assert m.text_touches_restricted("hosts 10.220.40.2 and 172.16.16.9")
+        assert not m.text_touches_restricted("hosts 10.220.40.2 and 45.83.193.150")
+        assert not m.text_touches_restricted("no address here, version 1.2.3.400")
+
+    def test_leading_zero_spelling_does_not_evade_it(self, m):
+        assert m.text_touches_restricted("look at 010.220.199.005")
+
+    def test_default_plan_restricts_the_old_usa_zones(self, monkeypatch):
+        d = _fresh_ipscope(monkeypatch, None)
+        for third in (12, 13, 14, 15, 150, 152, 153, 154, 199):
+            assert d.is_restricted(f"10.220.{third}.44"), third
+        assert not d.is_restricted("10.220.42.5")
+
+
+class TestOrchestratorUsesIt:
+    def test_a_query_naming_a_restricted_address_gets_the_cover(self):
+        import sys
+        sys.modules.pop("main", None)
+        import importlib.util
+        spec = _ilu.spec_from_file_location(
+            "orch_restrict", _os.path.join(_os.path.dirname(__file__), "..", "..", "agents", "orchestrator", "main.py"))
+        mod = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert mod.query_touches_restricted("what is 10.220.199.4 doing")
+        assert mod.query_touches_restricted("show 172.16.16.9 dns")          # not 10.220: old code missed this
+        assert mod.query_touches_restricted("anything in the Tools zone")
+        assert not mod.query_touches_restricted("top talkers from 45.83.193.150")
+        assert not mod.query_touches_restricted("show 10.220.42.5 activity")  # a USA classroom

@@ -31,6 +31,8 @@ __all__ = [
     "OUT_OF_SCOPE_PLACEHOLDER",
     "is_in_scope",
     "is_conference_network",
+    "is_restricted",
+    "text_touches_restricted",
     "prefix_is_out_of_scope",
     "redact_text",
     "redact_obj",
@@ -134,6 +136,44 @@ def is_conference_network(value: str) -> bool:
     except (ValueError, AttributeError):
         return False
     return any(addr in net for net in IN_SCOPE_NETWORKS)
+
+
+def is_restricted(value: str) -> bool:
+    """True if this is an INTERNAL address that is not one of this show's in-scope ranges.
+
+    "Restricted" used to be a second, hand-kept list of USA subnets (10.220.12-15, 150, 152-154,
+    199), which was wrong for every other show and could only ever name what someone remembered
+    to list. It is now the complement of the allowlist: whatever is private, loopback, link-local
+    or CGNAT and is not in SCOPE_CIDRS. One list to keep per show, and a range nobody thought of
+    is restricted by default instead of open by default.
+
+    Public addresses are never restricted (threat actors, C2, intel), and neither is the
+    unspecified address (Zeek's placeholder for an unset endpoint).
+    """
+    try:
+        addr = ipaddress.ip_address(value.strip())
+    except (ValueError, AttributeError):
+        return False
+    if addr.is_unspecified or addr.is_multicast:
+        return False
+    if any(addr in net for net in IN_SCOPE_NETWORKS):
+        return False
+    return not addr.is_global
+
+
+def text_touches_restricted(text: str) -> bool:
+    """True if free text names any restricted IPv4 address (leading zeros normalised)."""
+    for m in _IPV4_CANDIDATE.finditer(text or ""):
+        cand = m.group(0)
+        try:
+            ipaddress.ip_address(cand)
+        except ValueError:
+            cand = _normalize_ipv4_leading_zeros(cand)
+            if cand is None:
+                continue
+        if is_restricted(cand):
+            return True
+    return False
 
 
 def prefix_is_out_of_scope(prefix: str) -> bool:

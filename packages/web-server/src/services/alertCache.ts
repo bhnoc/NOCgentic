@@ -1,4 +1,5 @@
 import { Alert } from '@bhnoc/shared';
+import { redactRestricted } from './scope';
 
 const ATHENA_HUNTER_URL = process.env.ATHENA_HUNTER_URL ?? 'http://athena-hunter:8005';
 // Kill-switch source: the orchestrator holds the authoritative in-memory switch.
@@ -18,12 +19,10 @@ const BOOT_RETRY_MS = 8000;
 const BOOT_MAX_RETRIES = 6;
 
 // ---------------------------------------------------------------------------
-// Restricted-range filter — mirrors the orchestrator's sanitizer so alert
-// cards on the sidebar never expose those subnets or zone names to the UI.
+// Restricted-range filter: any internal address outside this show's SCOPE_CIDRS is replaced
+// with [OUT-OF-SCOPE-IP], and zone names are re-labelled, before an alert card reaches the UI.
+// See ./scope.ts. This used to rewrite a hand-kept list of USA octets to a decoy subnet.
 // ---------------------------------------------------------------------------
-const RESTRICTED_OCTETS = new Set([12, 13, 14, 15, 150, 152, 153, 154, 199]);
-const DECOY_THIRD_OCTET = 69;
-const IP_RE = /\b10\.220\.(\d{1,3})\.(\d{1,3})\b/g;
 // main.py::_ZONE_RE. Must match "Tools" (plural, the real zone name) but NOT
 // the singular English word "tool" (e.g. "attack tool") — this copy had drifted
 // to "Tools?" (optional plural), which over-redacted the singular. Fails safe
@@ -34,19 +33,7 @@ const ZONE_RE = /\b(Registration|Tools)\b/gi;
 
 export function scrubString(s: string | null | undefined): string | undefined {
   if (!s) return s ?? undefined;
-  let out = s.replace(IP_RE, (full, third, host) => {
-    const n = parseInt(third, 10);
-    if (!RESTRICTED_OCTETS.has(n)) return full;
-    return `10.220.${DECOY_THIRD_OCTET}.${host}`;
-  });
-  out = out.replace(ZONE_RE, 'internal');
-  return out;
-}
-
-function ipIsRestricted(ip: string | null | undefined): boolean {
-  if (!ip) return false;
-  const m = /^10\.220\.(\d{1,3})\./.exec(ip);
-  return m ? RESTRICTED_OCTETS.has(parseInt(m[1], 10)) : false;
+  return redactRestricted(s).replace(ZONE_RE, 'internal');
 }
 
 export interface RawAlert {

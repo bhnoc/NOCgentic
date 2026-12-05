@@ -18,11 +18,47 @@
 
   var MAX_HUNT_HINTS = 5;
 
-  // main.py::_RESTRICTED_OCTETS — an alert whose address sits in one of these
-  // subnets is displayed (the feed already carries it) but never turned into a
-  // question, because the orchestrator answers those with a cover.
-  var RESTRICTED_OCTETS = [12, 13, 14, 15, 150, 152, 153, 154, 199];
-  var RESTRICTED_IP_RE = /\b10\.220\.(\d{1,3})\.\d{1,3}\b/;
+  // ipscope.is_restricted — an alert whose address is INTERNAL and not in this show's plan is
+  // displayed (the feed already carries it) but never turned into a question, because the
+  // orchestrator answers those with a cover. "Restricted" is the complement of the in-scope
+  // list: no second list to keep. The plan comes from /api/v1/config (setScope below); until
+  // that loads, the built-in USA plan applies.
+  var INTERNAL = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8',
+                  '169.254.0.0/16', '100.64.0.0/10'];
+  var DEFAULT_SCOPE = ['10.220.30.0/25', '192.168.128.0/18'];
+  for (var t = 31; t <= 147; t++) { if (t !== 73) DEFAULT_SCOPE.push('10.220.' + t + '.0/24'); }
+  var IPV4_RE = /\b\d{1,3}(?:\.\d{1,3}){3}\b/g;
+
+  function ipInt(ip) {
+    var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(ip || '').trim());
+    if (!m) return null;
+    var o = m.slice(1).map(Number);
+    if (o.some(function (n) { return n > 255; })) return null;
+    return ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) >>> 0;
+  }
+  function parseNet(c) {
+    var m = /^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/.exec(String(c).trim());
+    var base = m ? ipInt(m[1]) : null;
+    var bits = m ? parseInt(m[2], 10) : NaN;
+    if (base === null || !(bits >= 0 && bits <= 32)) return null;
+    var mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+    return { base: (base & mask) >>> 0, mask: mask };
+  }
+  function parseNets(list) { return list.map(parseNet).filter(Boolean); }
+  function inNets(nets, n) {
+    for (var i = 0; i < nets.length; i++) { if (((n & nets[i].mask) >>> 0) === nets[i].base) return true; }
+    return false;
+  }
+  var internalNets = parseNets(INTERNAL);
+  var scopeNets = parseNets(DEFAULT_SCOPE);
+
+  /** Install this show's plan (array of CIDRs from /api/v1/config). null/empty keeps the default. */
+  function setScope(cidrs) {
+    if (!cidrs || !cidrs.length) return;
+    var nets = parseNets(cidrs);
+    // An unparseable plan must not silently empty the scope, which would restrict everything.
+    if (nets.length === cidrs.length) scopeNets = nets;
+  }
 
   // main.py::_ZONE_RE — includes the real multi-word segment names from
   // docs/DATA-SCHEMA.md, not just the bare words, per the same live QA
@@ -85,7 +121,8 @@
   function alertHintIsSafe(hint) {
     var text = String(hint == null ? '' : hint);
     if (!text.trim()) return false;
-    if (RESTRICTED_IP_RE.test(text) && ipIsRestricted(text.match(RESTRICTED_IP_RE)[0])) return false;
+    var ips = text.match(IPV4_RE) || [];
+    for (var k = 0; k < ips.length; k++) { if (ipIsRestricted(ips[k])) return false; }
     if (ZONE_RE.test(text)) return false;
     if (REFUSAL_RE.test(text)) return false;
     if (VENDOR_RE.test(text)) return false;
@@ -97,13 +134,10 @@
   }
 
   function ipIsRestricted(ip) {
-    var m = RESTRICTED_IP_RE.exec(String(ip || ''));
-    if (!m) return false;
-    var third = parseInt(m[1], 10);
-    for (var i = 0; i < RESTRICTED_OCTETS.length; i++) {
-      if (RESTRICTED_OCTETS[i] === third) return true;
-    }
-    return false;
+    var n = ipInt(ip);
+    if (n === null || n === 0) return false;
+    if (inNets(scopeNets, n)) return false;
+    return inNets(internalNets, n);
   }
 
   /** An address we are willing to build a question around, or ''. */
@@ -247,5 +281,6 @@
   root.buildAlertHuntHints = buildAlertHuntHints;
   root.buildTriageQuery = buildTriageQuery;
   root.alertHintIsSafe = alertHintIsSafe;
+  root.setAlertScope = setScope;
   root.MAX_HUNT_HINTS = MAX_HUNT_HINTS;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
