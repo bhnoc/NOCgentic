@@ -156,3 +156,15 @@ def test_cache_sits_after_sql_validation(ac, monkeypatch):
         asyncio.run(ac.execute_query(bad))
     with pytest.raises(ValueError):
         asyncio.run(ac.execute_query(bad))
+
+
+def test_credential_columns_never_leave_the_data_layer(ac, monkeypatch):
+    """execute_query is the single egress for every agent, the alert feed and charts."""
+    rows = [["id_orig_h", "username", "community", "post_body", "method"],
+            ["10.220.40.7", "alice", "canon_admin", "a=b&c=d", "POST"]]
+    _wire(ac, monkeypatch, rows)
+    got, _ = asyncio.run(ac.execute_query("SELECT id_orig_h, username, community, post_body, method FROM ntlm"))
+    assert got == [{"id_orig_h": "10.220.40.7", "username": "[REDACTED]", "community": "[REDACTED]",
+                    "post_body": "[REDACTED]", "method": "POST"}]
+    again, meta = asyncio.run(ac.execute_query("SELECT id_orig_h, username, community, post_body, method FROM ntlm"))
+    assert meta["cached"] is True and again == got, "the cache must hold the redacted rows"

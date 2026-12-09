@@ -380,3 +380,58 @@ class TestCapturedTrafficShapes:
     def test_ordinary_fields_are_not_touched(self):
         text = '{"id_orig_h":"10.220.40.7","method":"GET","uri":"/index.html","host_key":"abc"}'
         assert scrub_secrets(text) == text
+
+
+class TestIdentityAndUriCredentials:
+    """usernames, URI session/auth params, POST bodies, SNMP communities, NTLM names."""
+
+    @pytest.mark.parametrize(
+        "text,leak",
+        [
+            ('{"username":"alice.smith","method":"POST"}', "alice.smith"),
+            ('{"user":"bob","n":"1"}', "bob"),
+            ('{"community":"canon_admin","version":"2c"}', "canon_admin"),
+            ('{"domain_user":"CORP\\\\\\\\carol"}', "carol"),
+            ('{"post_body":"anything at all {\\"x\\":1}","status_code":"200"}', "anything at all"),
+            ('{"post_body_reply":"HTTP reply body text","uri":"/"}', "reply body text"),
+            ("/page?auth=FAKEAUTH123&q=ok", "FAKEAUTH123"),
+            ("/a?sid=FAKESID99&b=1", "FAKESID99"),
+            ("/a?jsessionid=FAKEJ99&b=1", "FAKEJ99"),
+            ("/a?key=FAKEKEY77&b=1", "FAKEKEY77"),
+            ("/login?username=alice.smith&next=/", "alice.smith"),
+            ("username=bob&password=Hunter2xyz", "bob"),
+        ],
+    )
+    def test_removed(self, text, leak):
+        assert leak not in scrub_secrets(text)
+
+    def test_non_secret_params_and_lookalike_names_survive(self):
+        text = "/search?q=zeek&page=2&host_key=abc123&monkey=1"
+        assert scrub_secrets(text) == text
+
+    def test_row_json_stays_valid_json(self):
+        row = {"username": "alice", "community": "public", "post_body": '{"a":"b"}', "method": "GET"}
+        out = json.loads(scrub_secrets(json.dumps(row)))
+        assert out == {"username": "[REDACTED]", "community": "[REDACTED]",
+                       "post_body": "[REDACTED]", "method": "GET"}
+
+
+class TestColumnRedaction:
+    def test_sensitive_columns_blanked_and_others_untouched(self):
+        from credscrub import redact_sensitive_columns
+
+        rows = [
+            {"username": "alice", "post_body": "x=1", "community": "public", "id_orig_h": "10.220.40.7"},
+            {"username": "-", "post_body": "", "user": "bob", "n": "3"},
+        ]
+        out = redact_sensitive_columns(rows)
+        assert out[0] == {"username": "[REDACTED]", "post_body": "[REDACTED]",
+                          "community": "[REDACTED]", "id_orig_h": "10.220.40.7"}
+        assert out[1] == {"username": "-", "post_body": "", "user": "[REDACTED]", "n": "3"}
+        assert rows[0]["username"] == "alice", "input rows must not be mutated"
+
+    def test_column_names_match_case_insensitively(self):
+        from credscrub import redact_sensitive_columns
+
+        assert redact_sensitive_columns([{"Password": "p", "PASSWORD": "q"}])[0] == {
+            "Password": "[REDACTED]", "PASSWORD": "[REDACTED]"}
