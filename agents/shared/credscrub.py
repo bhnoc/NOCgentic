@@ -51,8 +51,21 @@ _RE_API_KEY = re.compile(r"(?i)api[_-]?key\s*[:=]\s*\S+")
 # after it. The lookahead stops the match at the first quote that actually
 # looks like end-of-value, so the next field starts clean and still matches
 # on its own.
+# The key may be any name CONTAINING a secret word (clientSecret, access_token, db_password,
+# X-Api-Key) plus the header names that carry credentials by themselves (Authorization,
+# Cookie): the sensor's http.client_headers is a JSON object of exactly those, and a captured
+# PUT body carried an OIDC "clientSecret" that the old exact-name list did not match.
 _RE_JSON_SECRET = re.compile(
-    r'(?i)"(password|passwd|pwd|secret|api[_-]?key|token|authorization)"\s*:\s*"(?:\\.|[^"\\])*?"(?=\s*[,}])'
+    r'(?i)"((?:[A-Za-z0-9_-]*(?:secret|password|passwd|pwd|token|api[_-]?key|credential)[A-Za-z0-9_-]*)'
+    r'|authorization|proxy-authorization|cookie|set-cookie)"'
+    r'\s*:\s*"(?:\\.|[^"\\])*?"(?=\s*[,}])'
+)
+# The same credentials in plain text: header lines, and name=value pairs in query strings or
+# form bodies (access_token=, payment_intent_client_secret=, ...).
+_RE_AUTH_HEADER = re.compile(r"(?i)\bauthorization\s*[:=]\s*(?:basic|digest|negotiate|ntlm)\s+[^\r\n\"]+")
+_RE_COOKIE_HEADER = re.compile(r"(?i)\b(?:set-)?cookie\s*:\s*[^\r\n\"]+")
+_RE_PAIR_SECRET = re.compile(
+    r"(?i)\b([a-z0-9_]*(?:secret|token|passwd|pwd|credential))=[^&\s\"']+"
 )
 # JWTs are dot-separated URL-safe base64 (covered by the bare charset), but
 # opaque bearer tokens from other providers (OAuth access tokens, some vendor
@@ -117,6 +130,9 @@ def scrub_secrets(text: str) -> str:
     # Before the bare-word rules: those would eat the opening quote and leave the
     # value's closing quote behind, producing invalid JSON the model then misreads.
     text = _RE_JSON_SECRET.sub(lambda m: f'"{m.group(1)}":"[REDACTED]"', text)
+    text = _RE_AUTH_HEADER.sub("authorization: [REDACTED]", text)
+    text = _RE_COOKIE_HEADER.sub("cookie: [REDACTED]", text)
+    text = _RE_PAIR_SECRET.sub(lambda m: f"{m.group(1)}=[REDACTED]", text)
     text = _RE_PASSWORD.sub("password: [REDACTED]", text)
     text = _RE_API_KEY.sub("api_key: [REDACTED]", text)
     text = _RE_BEARER.sub("bearer [REDACTED]", text)

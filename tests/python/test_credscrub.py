@@ -349,3 +349,34 @@ class TestMoreShapeGapsFound20260805:
         out = scrub_secrets(text)
         assert "REALSECRETTOKENVALUE1234567890" not in out
         assert '"end"' in out, "the trailing field must survive intact"
+
+
+class TestCapturedTrafficShapes:
+    """Shapes seen in the decrypt feed: an OIDC clientSecret in a PUT body, Authorization and
+    Cookie headers inside http.client_headers, Stripe client secrets in query strings."""
+
+    @pytest.mark.parametrize(
+        "text,leak",
+        [
+            ('{"clientId":"abc","clientSecret":"FAKEFAKEFAKEFAKE1234567890abcd"}', "FAKEFAKE"),
+            ('{"client_secret":"FAKEFAKEFAKEFAKE1234567890abcd"}', "FAKEFAKE"),
+            ('{"access_token":"FAKEFAKEFAKEFAKE1234"}', "FAKEFAKE"),
+            ('{"Host":"x.test","Cookie":"sessionid=FAKEFAKE1234; csrf=FAKE"}', "FAKEFAKE"),
+            ('{"Authorization":"Basic ZmFrZTpmYWtlZmFrZQ=="}', "ZmFrZ"),
+            ('{"X-Api-Key":"FAKEFAKEFAKE1234"}', "FAKEFAKE"),
+            ("Authorization: Basic ZmFrZTpmYWtlZmFrZQ==", "ZmFrZ"),
+            ("Cookie: sessionid=FAKEFAKEFAKEFAKE1234; csrftoken=FAKEFAKE", "FAKEFAKE"),
+            ("/pay?payment_intent_client_secret=pi_FAKE123_secret_FAKEFAKE&redirect_status=ok", "FAKEFAKE"),
+            ("/cb?access_token=FAKEFAKEFAKE1234&state=1", "FAKEFAKE"),
+        ],
+    )
+    def test_secret_is_removed(self, text, leak):
+        assert leak not in scrub_secrets(text)
+
+    def test_json_stays_valid_and_neighbours_survive(self):
+        out = json.loads(scrub_secrets('{"Host":"x.test","Cookie":"a=b","Accept":"*/*"}'))
+        assert out == {"Host": "x.test", "Cookie": "[REDACTED]", "Accept": "*/*"}
+
+    def test_ordinary_fields_are_not_touched(self):
+        text = '{"id_orig_h":"10.220.40.7","method":"GET","uri":"/index.html","host_key":"abc"}'
+        assert scrub_secrets(text) == text
