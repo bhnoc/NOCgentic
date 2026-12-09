@@ -135,6 +135,7 @@ _BUILTIN_EXCLUDED_DEST_DOMAINS: tuple[str, ...] = (
     "informafestivals.orthebe.com",
     "informafestivals.qualtrics.com",
     "avolio.tech",
+    "bhnoc.com",  # the NOC's own infrastructure (Aperture gateway, this app)
 )
 _DOMAIN_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
 

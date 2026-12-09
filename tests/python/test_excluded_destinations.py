@@ -132,7 +132,7 @@ class TestSqlRewrite:
         rx = re.compile(ipscope.excluded_dest_domain_regex())
         for hit in (REG_HOST, "informafestivals.com", f"{REG_HOST}:443", "a.b.blackhat.com."):
             assert rx.search(hit.lower()), hit
-        for miss in ("notblackhat.com", "blackhat.com.evil.net", "example.com", "bhnoc.com"):
+        for miss in ("notblackhat.com", "blackhat.com.evil.net", "example.com", "bhnoc.org"):
             assert not rx.search(miss), miss
 
 
