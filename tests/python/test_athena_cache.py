@@ -66,6 +66,9 @@ ROWS = [["id_orig_h"], ["10.220.40.7"], ["10.220.41.9"]]
 def _wire(ac, monkeypatch, rows=ROWS):
     fake = _FakeAthena(rows)
     monkeypatch.setattr(ac, "_get_athena", lambda: fake)
+    # The excluded-destination learner issues its own Athena query on first use; park it so
+    # these tests count only the queries they make.
+    monkeypatch.setattr(ac, "_learn_next_at", float("inf"))
     return fake
 
 
