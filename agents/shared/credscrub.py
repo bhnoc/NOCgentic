@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["scrub_secrets"]
+__all__ = ["SENSITIVE_COLUMNS", "redact_sensitive_columns", "scrub_secrets"]
 
 # Entirely-hex tokens are hashes (MD5=32, SHA-1=40, SHA-256=64) and must survive.
 # Charset covers both base64 alphabets: standard (+/) AND URL-safe (-_), the
@@ -51,13 +51,33 @@ _RE_API_KEY = re.compile(r"(?i)api[_-]?key\s*[:=]\s*\S+")
 # after it. The lookahead stops the match at the first quote that actually
 # looks like end-of-value, so the next field starts clean and still matches
 # on its own.
+# Fields whose VALUE is credential or identity material in the sensor's tables, matched by
+# exact JSON key: http.username / post_body / post_body_reply, ntlm+radius username,
+# socks user, snmp community string, rdp cookie (a username hint), digest_username.
+# post_body(_reply) is redacted whole: the decrypt feed captures bodies verbatim and a
+# body is not safely separable into "credential" and "other".
+_PRIVATE_FIELDS = (
+    "username", "user", "domain_user", "digest_username", "community",
+    "post_body", "post_body_reply",
+)
+# Query-string / form parameter names (exact) that carry credentials, sessions or identity.
+_PRIVATE_PARAMS = (
+    "auth", "sid", "sessionid", "session_id", "session", "jsessionid", "phpsessid", "key",
+    "apikey", "jwt", "signature", "sig", "otp", "ticket", "username", "user", "userid",
+    "user_id", "login", "uname", "community",
+)
+# Result columns blanked at the data layer (see redact_sensitive_columns).
+SENSITIVE_COLUMNS = frozenset((
+    *_PRIVATE_FIELDS, "password", "passwd", "user_password", "chap_password",
+    "tunnel_password", "arap_password", "cookie", "authorization", "cmd_value", "reply_value",
+))
 # The key may be any name CONTAINING a secret word (clientSecret, access_token, db_password,
 # X-Api-Key) plus the header names that carry credentials by themselves (Authorization,
 # Cookie): the sensor's http.client_headers is a JSON object of exactly those, and a captured
 # PUT body carried an OIDC "clientSecret" that the old exact-name list did not match.
 _RE_JSON_SECRET = re.compile(
     r'(?i)"((?:[A-Za-z0-9_-]*(?:secret|password|passwd|pwd|token|api[_-]?key|credential)[A-Za-z0-9_-]*)'
-    r'|authorization|proxy-authorization|cookie|set-cookie)"'
+    r'|authorization|proxy-authorization|cookie|set-cookie|' + "|".join(_PRIVATE_FIELDS) + r')"'
     r'\s*:\s*"(?:\\.|[^"\\])*?"(?=\s*[,}])'
 )
 # The same credentials in plain text: header lines, and name=value pairs in query strings or
@@ -66,6 +86,11 @@ _RE_AUTH_HEADER = re.compile(r"(?i)\bauthorization\s*[:=]\s*(?:basic|digest|nego
 _RE_COOKIE_HEADER = re.compile(r"(?i)\b(?:set-)?cookie\s*:\s*[^\r\n\"]+")
 _RE_PAIR_SECRET = re.compile(
     r"(?i)\b([a-z0-9_]*(?:secret|token|passwd|pwd|credential))=[^&\s\"']+"
+)
+# Exact-name query-string / form parameters that carry a credential, a session or an
+# identity: seen in captured URIs (auth=, sid=, token=) and form bodies (username=).
+_RE_PAIR_EXACT = re.compile(
+    r"(?i)(?<![A-Za-z0-9_])(" + "|".join(_PRIVATE_PARAMS) + r")=[^&\s\"']+"
 )
 # JWTs are dot-separated URL-safe base64 (covered by the bare charset), but
 # opaque bearer tokens from other providers (OAuth access tokens, some vendor
@@ -133,9 +158,27 @@ def scrub_secrets(text: str) -> str:
     text = _RE_AUTH_HEADER.sub("authorization: [REDACTED]", text)
     text = _RE_COOKIE_HEADER.sub("cookie: [REDACTED]", text)
     text = _RE_PAIR_SECRET.sub(lambda m: f"{m.group(1)}=[REDACTED]", text)
+    text = _RE_PAIR_EXACT.sub(lambda m: f"{m.group(1)}=[REDACTED]", text)
     text = _RE_PASSWORD.sub("password: [REDACTED]", text)
     text = _RE_API_KEY.sub("api_key: [REDACTED]", text)
     text = _RE_BEARER.sub("bearer [REDACTED]", text)
     text = _RE_PREFIXED_KEY.sub("[REDACTED-SECRET]", text)
     text = _RE_SECRET_TOKEN.sub("[REDACTED-SECRET]", text)
     return text
+
+
+def redact_sensitive_columns(rows: list[dict]) -> list[dict]:
+    """Blank the VALUE of every credential/identity column in result rows (data-layer egress).
+
+    Name-keyed, so an aliased column (`SELECT username AS u`) is not caught here; the text
+    rules in scrub_secrets() still apply to whatever reaches a browser. Empty and Zeek's "-"
+    placeholder are left alone so "no value" stays distinguishable from "hidden".
+    """
+    out = []
+    for row in rows:
+        hit = {
+            k for k, v in row.items()
+            if k.lower() in SENSITIVE_COLUMNS and isinstance(v, str) and v not in ("", "-")
+        }
+        out.append({**row, **dict.fromkeys(hit, "[REDACTED]")} if hit else row)
+    return out

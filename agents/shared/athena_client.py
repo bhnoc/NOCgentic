@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo
 
 import boto3
 
+import credscrub
 import ipscope
 
 logger = logging.getLogger(__name__)
@@ -694,7 +695,7 @@ async def execute_query(
     # query that reaches Athena without an explicit IP literal (a broad scan, a
     # JOIN) still cannot return out-of-scope hosts. Skipped ONLY for the learner's own
     # code-authored query, whose rows are the excluded destinations themselves.
-    kept = rows if _trusted else ipscope.filter_rows(rows)
+    kept = rows if _trusted else credscrub.redact_sensitive_columns(ipscope.filter_rows(rows))
     if len(kept) != len(rows):
         dropped = len(rows) - len(kept)
         logger.info(
