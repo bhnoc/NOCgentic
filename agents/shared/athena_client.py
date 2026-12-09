@@ -275,6 +275,131 @@ def sanitize_sql(sql: str) -> str:
     return sql
 
 
+# ---------------------------------------------------------------------------
+# Excluded destinations (Black Hat's own sites) — enforced inside the query
+# ---------------------------------------------------------------------------
+#
+# ipscope.row_in_scope() drops rows that SHOW an excluded destination, but a hunt such as
+# `SELECT uri, post_body FROM http WHERE uri LIKE '%secret%'` returns the leaked payload
+# without selecting the host or address, so the row filter never sees it. The only control
+# that holds is stopping those rows inside Athena: every FROM/JOIN of a table that names a
+# destination is wrapped in a filtering subquery before the statement is sent.
+#
+# Columns per table: ("ip", col) is compared against ipscope.EXCLUDED_DEST_IPS, ("host", col)
+# is matched against the excluded domains (name or any subdomain, optional :port).
+# Tables not listed here (or reached some way not covered) are still caught by the row
+# filter on whatever they return.
+_EXCLUDED_DEST_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    "conn": (("ip", "id_resp_h"),),
+    "conn_long": (("ip", "id_resp_h"),),
+    "suricata_corelight": (("ip", "id_resp_h"),),
+    "files": (("ip", "id_resp_h"),),
+    "notice": (("ip", "id_resp_h"), ("ip", "dst")),
+    "http": (("ip", "id_resp_h"), ("host", "host")),
+    "http2": (("ip", "id_resp_h"), ("host", "host")),
+    "ssl": (("ip", "id_resp_h"), ("host", "server_name")),
+    "dns": (("host", "query"),),
+    "alerts": (("ip", "resp_h"),),
+    "uid_lookup": (("ip", "resp_h"),),
+}
+_TABLE_ALT = "|".join(sorted(_EXCLUDED_DEST_COLUMNS, key=len, reverse=True))
+_SQL_ALIAS_STOP = (
+    "where|group|order|limit|join|left|right|inner|outer|full|cross|on|using|union|having"
+    "|window|offset|fetch|natural|lateral|tablesample"
+)
+# FROM/JOIN <table> [AS] [alias]; tolerates a own-database qualifier and "quoted" names.
+_RE_DEST_TABLE_REF = re.compile(
+    r'(?i)\b(?P<kw>from|join)(?P<ws>\s+)(?:"?[a-z_][a-z0-9_]*"?\.)?"?(?P<table>' + _TABLE_ALT + r')"?'
+    r"(?![\w.(\"])"
+    r"(?:\s+(?:as\s+)?(?!(?:" + _SQL_ALIAS_STOP + r")\b)(?P<alias>[a-z_][a-z0-9_]*))?"
+)
+# `FROM a, http` — an implicit join the FROM/JOIN pattern cannot wrap.
+_RE_DEST_TABLE_COMMA = re.compile(
+    r'(?i),\s*(?:"?[a-z_][a-z0-9_]*"?\.)?"?(?:' + _TABLE_ALT + r')"?(?![\w.(\'"])'
+)
+
+
+def _excluded_dest_predicate(table: str) -> str:
+    ips = ", ".join(f"'{ip}'" for ip in sorted(ipscope.excluded_dest_ips()))
+    regex = ipscope.excluded_dest_domain_regex()
+    parts = []
+    for kind, col in _EXCLUDED_DEST_COLUMNS[table]:
+        if kind == "host":
+            parts.append(f"NOT REGEXP_LIKE(LOWER(COALESCE({col}, '')), '{regex}')")
+        elif ips:
+            parts.append(f"COALESCE({col}, '') NOT IN ({ips})")
+    return " AND ".join(parts)
+
+
+def exclude_destinations(sql: str) -> str:
+    """Wrap every excluded-destination-bearing table in the statement in a filtering subquery.
+
+    Call on SQL that already passed sanitize_sql(). Not idempotent: apply exactly once, at the
+    point the statement is sent to Athena.
+    """
+    if _RE_DEST_TABLE_COMMA.search(sql):
+        raise ValueError(f"Comma joins are not supported: {sql[:200]}")
+
+    def _wrap(m: re.Match[str]) -> str:
+        table = m.group("table").lower()
+        alias = m.group("alias") or table
+        return (
+            f"{m.group('kw')}{m.group('ws')}"
+            f"(SELECT * FROM {table} WHERE {_excluded_dest_predicate(table)}) AS {alias}"
+        )
+
+    return _RE_DEST_TABLE_REF.sub(_wrap, sql)
+
+
+# Addresses of the excluded sites change every show (public IP, then a private on-site
+# address once the server is brought in), so they are learned from the DNS logs rather than
+# configured: an address qualifies when it appeared in a DNS answer for an excluded name AND
+# no other name resolved to it in the window. The second condition keeps shared CDN
+# addresses (e.g. the Cloudflare fronts of www.blackhat.com) from hiding unrelated sites;
+# traffic to those is still excluded by name wherever a host/SNI/query column exists.
+_LEARN_TTL_SECONDS: float = float(os.getenv("EXCLUDED_DEST_LEARN_TTL_SECONDS", "600"))
+_LEARN_HOURS = 24
+_LEARN_MAX_IPS = 500
+_learn_lock = asyncio.Lock()
+_learn_next_at: float = 0.0
+
+
+def _learn_sql() -> str:
+    rx = ipscope.excluded_dest_domain_regex()
+    return (
+        "SELECT ip FROM ("
+        " SELECT LOWER(d.query) AS q, t.ip AS ip"
+        " FROM dns d CROSS JOIN UNNEST(SPLIT(d.answers, ',')) AS t(ip)"
+        f" WHERE {date_filter(_LEARN_HOURS)} AND d.answers IS NOT NULL"
+        ") WHERE REGEXP_LIKE(ip, '^[0-9a-f:.]+$')"
+        " GROUP BY ip"
+        f" HAVING COUNT_IF(REGEXP_LIKE(q, '{rx}')) > 0"
+        f" AND COUNT_IF(NOT REGEXP_LIKE(q, '{rx}')) = 0"
+        f" LIMIT {_LEARN_MAX_IPS}"
+    )
+
+
+async def _refresh_learned_destinations() -> None:
+    """Refresh ipscope's learned excluded addresses at most once per TTL (per process).
+
+    A failed refresh keeps the previous set and retries in a minute; the by-name exclusions
+    do not depend on it, so a learner outage degrades rather than breaks queries.
+    """
+    global _learn_next_at
+    if time.monotonic() < _learn_next_at:
+        return
+    async with _learn_lock:
+        if time.monotonic() < _learn_next_at:
+            return
+        try:
+            rows, _ = await execute_query(_learn_sql(), timeout=60, _trusted=True)
+            ipscope.set_learned_excluded_ips(r["ip"] for r in rows if r.get("ip"))
+            _learn_next_at = time.monotonic() + _LEARN_TTL_SECONDS
+        except Exception as exc:  # noqa: BLE001 — never block a user query on the learner
+            logger.warning("Excluded-destination learner failed: %s", exc)
+            _learn_next_at = time.monotonic() + 60
+
+
 def sanitize_value(val: str) -> str:
     """Escape a value for use in an EQUALITY SQL string literal (prevent injection).
 
@@ -465,15 +590,20 @@ def date_filter(hours: int = 24) -> str:
 async def execute_query(
     sql: str,
     timeout: int = 30,
+    _trusted: bool = False,
 ) -> tuple[list[dict[str, str]], dict[str, Any]]:
     """Execute an Athena SQL query and return (rows, metadata).
 
     Rows are returned as list of dicts. Metadata includes timing and bytes scanned.
     Runs the blocking boto3 calls in a thread to avoid blocking the event loop.
     """
-    sql = sanitize_sql(sql)
+    if _trusted:
+        sql = sanitize_sql(sql)
+    else:
+        await _refresh_learned_destinations()
+        sql = exclude_destinations(sanitize_sql(sql))
 
-    if _CACHE_ENABLED:
+    if _CACHE_ENABLED and not _trusted:
         async with _cache_lock:
             cached = _cache_get(sql)
         if cached is not None:
@@ -562,8 +692,9 @@ async def execute_query(
 
     # Row-level egress filter — second layer behind the SQL scope check, so a
     # query that reaches Athena without an explicit IP literal (a broad scan, a
-    # JOIN) still cannot return out-of-scope hosts.
-    kept = ipscope.filter_rows(rows)
+    # JOIN) still cannot return out-of-scope hosts. Skipped ONLY for the learner's own
+    # code-authored query, whose rows are the excluded destinations themselves.
+    kept = rows if _trusted else ipscope.filter_rows(rows)
     if len(kept) != len(rows):
         dropped = len(rows) - len(kept)
         logger.info(
@@ -575,7 +706,7 @@ async def execute_query(
     # a cold run from a later cache hit via the same "cached" field either way.
     metadata["cached"] = False
 
-    if _CACHE_ENABLED:
+    if _CACHE_ENABLED and not _trusted:
         # Cache the FILTERED rows (post-ipscope).
         async with _cache_lock:
             _cache_put(sql, kept, dict(metadata))

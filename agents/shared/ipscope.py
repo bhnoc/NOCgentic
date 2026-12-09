@@ -27,11 +27,16 @@ import re
 from typing import Any, Iterable
 
 __all__ = [
+    "EXCLUDED_DEST_DOMAINS",
     "IN_SCOPE_NETWORKS",
     "OUT_OF_SCOPE_PLACEHOLDER",
+    "excluded_dest_domain_regex",
+    "excluded_dest_ips",
+    "set_learned_excluded_ips",
     "is_in_scope",
     "is_conference_network",
     "is_restricted",
+    "text_touches_excluded_destination",
     "text_touches_restricted",
     "prefix_is_out_of_scope",
     "redact_text",
@@ -104,6 +109,114 @@ _IPV4_CANDIDATE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 # embedded IPv4 tail (::ffff:10.220.30.5); a non-address candidate simply
 # fails ip_address() parsing in _sub() below and is left untouched.
 _IPV6_CANDIDATE = re.compile(r"\b(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?::\d{1,3}(?:\.\d{1,3}){3})?\b")
+
+# --- Excluded destinations -------------------------------------------------------------
+#
+# Black Hat's own sites (registration, badging, surveys) are NOT part of what this platform
+# may show. The Corelight decrypt feed logs registration traffic in the clear (URIs carrying
+# Stripe payment_intent client secrets, POST bodies carrying passwords/tokens), and a hunt
+# query surfaced it to an attendee. Scope here is "who the attendee is talking TO": any row
+# that touches one of these destinations is dropped, whichever column it sits in and
+# whichever direction.
+#
+# The durable identity is the NAME. The server's address changes every show (public IP in
+# Las Vegas, Singapore, London; a private on-site address once the server is brought in),
+# so no address is hard-coded. Addresses come from two places:
+#   * learned: athena_client resolves the excluded names from the DNS logs and feeds the
+#     addresses that ONLY excluded names resolved to into set_learned_excluded_ips()
+#     (shared CDN addresses that also serve other sites are never learned);
+#   * EXCLUDED_DEST_IPS: an operator pin, for a server the DNS logs cannot show.
+# Env vars ADD to the built-in domains (never replace): a typo must not be able to
+# un-exclude a site. Values are comma/whitespace separated; a domain covers its subdomains.
+_BUILTIN_EXCLUDED_DEST_DOMAINS: tuple[str, ...] = (
+    "blackhat.com",
+    "informafestivals.com",
+    "informafestivals.printercloud5.com",
+    "informafestivals.orthebe.com",
+    "informafestivals.qualtrics.com",
+    "avolio.tech",
+)
+_DOMAIN_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
+
+
+def _excluded_ips_from_env(raw: str) -> frozenset[str]:
+    out: set[str] = set()
+    for token in re.split(r"[,\s]+", raw.strip()):
+        if not token:
+            continue
+        try:
+            out.add(str(ipaddress.ip_address(token)))
+        except ValueError:
+            raise ValueError(f"EXCLUDED_DEST_IPS has an invalid entry {token!r}") from None
+    return frozenset(out)
+
+
+def _excluded_domains_from_env(raw: str) -> tuple[str, ...]:
+    out = list(_BUILTIN_EXCLUDED_DEST_DOMAINS)
+    for token in re.split(r"[,\s]+", raw.strip().lower()):
+        token = token.removeprefix("*.").strip(".")
+        if not token:
+            continue
+        labels = token.split(".")
+        if len(labels) < 2 or not all(_DOMAIN_LABEL.match(label) for label in labels):
+            raise ValueError(f"EXCLUDED_DEST_DOMAINS has an invalid entry {token!r}")
+        if token not in out:
+            out.append(token)
+    return tuple(out)
+
+
+_PINNED_EXCLUDED_IPS: frozenset[str] = _excluded_ips_from_env(os.environ.get("EXCLUDED_DEST_IPS", ""))
+EXCLUDED_DEST_DOMAINS: tuple[str, ...] = _excluded_domains_from_env(
+    os.environ.get("EXCLUDED_DEST_DOMAINS", "")
+)
+_learned_excluded_ips: frozenset[str] = frozenset()
+
+
+def set_learned_excluded_ips(ips: Iterable[str]) -> None:
+    """Replace the set of addresses learned (from DNS) to belong only to excluded names."""
+    global _learned_excluded_ips
+    _learned_excluded_ips = frozenset(str(ipaddress.ip_address(ip)) for ip in ips)
+
+
+def excluded_dest_ips() -> frozenset[str]:
+    """Every address currently excluded: operator pins plus the DNS-learned set."""
+    return _PINNED_EXCLUDED_IPS | _learned_excluded_ips
+
+
+# The name itself or any subdomain, anywhere in free text. The lookbehind stops
+# "notblackhat.com" matching; the lookahead lets ":443", "/path" and a trailing "." follow.
+_EXCLUDED_DOMAIN_RE = re.compile(
+    r"(?<![A-Za-z0-9-])(?:[A-Za-z0-9-]+\.)*(?:"
+    + "|".join(re.escape(d) for d in EXCLUDED_DEST_DOMAINS)
+    + r")(?![A-Za-z0-9-])",
+    re.IGNORECASE,
+)
+
+
+def excluded_dest_domain_regex() -> str:
+    """Regex (Java/Trino-safe) matching a hostname equal to, or under, an excluded domain.
+
+    Anchored for a whole host value, optionally with ":port" and a trailing dot — the shape
+    of http.host / ssl.server_name / dns.query — for use inside SQL regexp_like().
+    """
+    alternation = "|".join(re.escape(d) for d in EXCLUDED_DEST_DOMAINS)
+    return rf"(^|\.)({alternation})\.?(:[0-9]+)?$"
+
+
+def text_touches_excluded_destination(text: str) -> bool:
+    """True if free text names an excluded destination IP or hostname."""
+    if not isinstance(text, str) or "." not in text:
+        return False
+    if _EXCLUDED_DOMAIN_RE.search(text):
+        return True
+    excluded = excluded_dest_ips()
+    if not excluded:
+        return False
+    for candidate in _IPV4_CANDIDATE.findall(text):
+        normalized = _normalize_ipv4_leading_zeros(candidate) or candidate
+        if normalized in excluded:
+            return True
+    return False
 
 
 def is_in_scope(value: str) -> bool:
@@ -263,7 +376,7 @@ def redact_obj(obj: Any) -> Any:
 
 
 def row_in_scope(row: dict[str, Any]) -> bool:
-    """True if no value on this row contains an out-of-scope address.
+    """True if no value on this row contains an out-of-scope address or an excluded destination.
 
     Scans EVERY value rather than a list of known address column names. A
     name-based allowlist is trivially defeated by aliasing — this repo really
@@ -280,10 +393,14 @@ def row_in_scope(row: dict[str, Any]) -> bool:
     through unfiltered even though redact_text()/is_in_scope() already handle
     IPv6 correctly — there was just no candidate regex feeding this function
     one, same shape gap _IPV6_CANDIDATE was added for redact_text.
+
+    An excluded destination (see EXCLUDED_DEST_*) on any value drops the row too.
     """
     for value in row.values():
         if not isinstance(value, str) or not value:
             continue
+        if text_touches_excluded_destination(value):
+            return False
         for candidate in (*_IPV4_CANDIDATE.findall(value), *_IPV6_CANDIDATE.findall(value)):
             try:
                 ipaddress.ip_address(candidate)
