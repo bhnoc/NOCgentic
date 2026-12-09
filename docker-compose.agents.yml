@@ -122,6 +122,9 @@ services:
       # In-scope address plan for THIS show (comma-separated IPv4 CIDRs). Replaces the built-in
       # USA list when set. Empty = the built-in list. See agents/shared/ipscope.py.
       - SCOPE_CIDRS=${SCOPE_CIDRS:-}
+      # Black Hat's own sites, hidden as destinations. ADDS to the built-in list; see agents/shared/ipscope.py.
+      - EXCLUDED_DEST_IPS=${EXCLUDED_DEST_IPS:-}
+      - EXCLUDED_DEST_DOMAINS=${EXCLUDED_DEST_DOMAINS:-}
       # The venue's wall clock. Unlike EVENT_EDITION this is NOT display branding:
       # the dt partition is a UTC calendar day, so "today" has to be resolved
       # against the analyst's local day or every same-day count truncates once the
@@ -199,6 +202,9 @@ services:
       # In-scope address plan for THIS show (comma-separated IPv4 CIDRs). Replaces the built-in
       # USA list when set. Empty = the built-in list. See agents/shared/ipscope.py.
       - SCOPE_CIDRS=${SCOPE_CIDRS:-}
+      # Black Hat's own sites, hidden as destinations. ADDS to the built-in list; see agents/shared/ipscope.py.
+      - EXCLUDED_DEST_IPS=${EXCLUDED_DEST_IPS:-}
+      - EXCLUDED_DEST_DOMAINS=${EXCLUDED_DEST_DOMAINS:-}
       # The venue's wall clock. Unlike EVENT_EDITION this is NOT display branding:
       # the dt partition is a UTC calendar day, so "today" has to be resolved
       # against the analyst's local day or every same-day count truncates once the
@@ -272,6 +278,9 @@ services:
       # In-scope address plan for THIS show (comma-separated IPv4 CIDRs). Replaces the built-in
       # USA list when set. Empty = the built-in list. See agents/shared/ipscope.py.
       - SCOPE_CIDRS=${SCOPE_CIDRS:-}
+      # Black Hat's own sites, hidden as destinations. ADDS to the built-in list; see agents/shared/ipscope.py.
+      - EXCLUDED_DEST_IPS=${EXCLUDED_DEST_IPS:-}
+      - EXCLUDED_DEST_DOMAINS=${EXCLUDED_DEST_DOMAINS:-}
       # The venue's wall clock. Unlike EVENT_EDITION this is NOT display branding:
       # the dt partition is a UTC calendar day, so "today" has to be resolved
       # against the analyst's local day or every same-day count truncates once the
@@ -345,6 +354,9 @@ services:
       # In-scope address plan for THIS show (comma-separated IPv4 CIDRs). Replaces the built-in
       # USA list when set. Empty = the built-in list. See agents/shared/ipscope.py.
       - SCOPE_CIDRS=${SCOPE_CIDRS:-}
+      # Black Hat's own sites, hidden as destinations. ADDS to the built-in list; see agents/shared/ipscope.py.
+      - EXCLUDED_DEST_IPS=${EXCLUDED_DEST_IPS:-}
+      - EXCLUDED_DEST_DOMAINS=${EXCLUDED_DEST_DOMAINS:-}
       # The venue's wall clock. Unlike EVENT_EDITION this is NOT display branding:
       # the dt partition is a UTC calendar day, so "today" has to be resolved
       # against the analyst's local day or every same-day count truncates once the
@@ -444,6 +456,9 @@ services:
       # In-scope address plan for THIS show (comma-separated IPv4 CIDRs). Replaces the built-in
       # USA list when set. Empty = the built-in list. See agents/shared/ipscope.py.
       - SCOPE_CIDRS=${SCOPE_CIDRS:-}
+      # Black Hat's own sites, hidden as destinations. ADDS to the built-in list; see agents/shared/ipscope.py.
+      - EXCLUDED_DEST_IPS=${EXCLUDED_DEST_IPS:-}
+      - EXCLUDED_DEST_DOMAINS=${EXCLUDED_DEST_DOMAINS:-}
       # The venue's wall clock. Unlike EVENT_EDITION this is NOT display branding:
       # the dt partition is a UTC calendar day, so "today" has to be resolved
       # against the analyst's local day or every same-day count truncates once the
@@ -499,6 +514,9 @@ services:
       - EVENT_EDITION=${EVENT_EDITION:-USA 2026}
       # In-scope address plan; anything internal outside it is redacted. See agents/shared/ipscope.py.
       - SCOPE_CIDRS=${SCOPE_CIDRS:-}
+      # Black Hat's own sites, hidden as destinations. ADDS to the built-in list; see agents/shared/ipscope.py.
+      - EXCLUDED_DEST_IPS=${EXCLUDED_DEST_IPS:-}
+      - EXCLUDED_DEST_DOMAINS=${EXCLUDED_DEST_DOMAINS:-}
       # The venue's wall clock. Unlike EVENT_EDITION this is NOT display branding:
       # the dt partition is a UTC calendar day, so "today" has to be resolved
       # against the analyst's local day or every same-day count truncates once the
