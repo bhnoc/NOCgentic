@@ -99,6 +99,12 @@ async function main() {
     server.get(route, (_req, reply) => reply.sendFile('Manifold/index.html'));
   }
 
+  // Arsenal demo: the click-through scene deck. Same reason as /Manifold —
+  // @fastify/static will not serve a bare directory, so name the file.
+  for (const route of ['/about', '/about/']) {
+    server.get(route, (_req, reply) => reply.sendFile('about/index.html'));
+  }
+
   // Chat API routes
   registerChatRoutes(server);
 
