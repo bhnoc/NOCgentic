@@ -177,6 +177,10 @@ Set these in `.env.s3` on the box (authoritative env), then
 - **No cloud fallback for `local`.** If `LLM_PROVIDER=local` and the llama-server is down,
   calls error rather than silently phoning home to Gemini, by design. Start the server
   first; health-check it.
-- **Weights are not in git.** AQLight lives on the box under `~/slm-athena/training/gguf/`
-  and in the GitLab Model Registry (see the slm-athena handoff). NOCgentic only references
-  it over HTTP; it does not ship the weights.
+- **Weights are not in git, but they are public.** The v4.4 weights are on Hugging Face:
+  [`bhnoc/AQLight`](https://huggingface.co/bhnoc/AQLight) (merged bf16 safetensors),
+  [`bhnoc/AQLight-GGUF`](https://huggingface.co/bhnoc/AQLight-GGUF) (the q4_k_m file the box
+  serves, sha256 `96e4c2e7…ab34`) and
+  [`bhnoc/AQLight-LoRA`](https://huggingface.co/bhnoc/AQLight-LoRA) (the adapter). The box
+  keeps its copy under `~/slm-athena/training/gguf/` and there is a copy in the GitLab Model
+  Registry. NOCgentic only references it over HTTP; it does not ship the weights.
