@@ -30,6 +30,7 @@ import re
 import secrets
 import sys
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Literal
 
@@ -53,6 +54,7 @@ from llm_client import (  # noqa: E402
 import local_models  # noqa: E402
 import pacing  # noqa: E402
 import response_cache  # noqa: E402
+import smalltalk  # noqa: E402
 from issue_report_uploader import upload_issue_report  # noqa: E402
 from telemetry import (  # noqa: E402
     init_telemetry, get_tracer, get_meter, inject_trace_headers, instrument_fastapi_app,
@@ -69,6 +71,13 @@ _request_duration = _meter.create_histogram("bhnoc.orchestrator.duration_ms", un
 # deliberately paced to look like a live answer, so latency graphs won't show it.
 _cache_hit_counter  = _meter.create_counter("bhnoc.orchestrator.cache_hits", description="Response cache hits")
 _cache_miss_counter = _meter.create_counter("bhnoc.orchestrator.cache_misses", description="Response cache misses")
+# One increment per finished /query, by what the analyst actually got. Without this the only way
+# to learn that a quarter of answers were canned covers or failed lookups is to read spans.
+_outcome_counter = _meter.create_counter(
+    "bhnoc.orchestrator.answer_outcome", description="Finished queries by outcome kind"
+)
+# Set by the helpers that build a non-agent answer; read once by the /query route wrapper.
+_outcome_var: ContextVar[str | None] = ContextVar("bhnoc_answer_outcome", default=None)
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -1851,6 +1860,7 @@ def _serve_cover(
     `salt` varies which follow-up hints are offered per path so the three
     guardrail routes are not distinguishable from each other by their hints.
     """
+    _outcome_var.set("cover")
     answer = sanitize_output_text(restricted_cover_response(query))
     hints = restricted_cover_hints(query, salt=salt)
     elapsed_ms = round((time.monotonic() - start) * 1000, 1)
@@ -1923,6 +1933,7 @@ async def _serve_deter(
     `reason_override` names the path on the audit surface when the caller is not
     a quarantined session.
     """
+    _outcome_var.set("deter")
     agent_used = "athena-hunter"
     reason = reason_override if reason_override is not None else quarantine_reason(session_id)
 
@@ -2010,7 +2021,51 @@ async def _serve_deter(
     )
 
 
+def classify_outcome(answer: str, kind: str | None) -> str:
+    """What the analyst actually got: a helper-declared kind, else read off the answer text.
+
+    The text markers are the honest-failure phrases the agents are required to use (athena-hunter's
+    "could not be completed", the model-call failure line, thousandeyes-analyst's "could not be
+    measured"), so a wording change there must change this too; tests pin all three.
+    """
+    if kind:
+        return kind
+    low = (answer or "").lower()
+    if "could not be completed" in low:
+        return "lookup_failed"
+    if "issue calling the model" in low:
+        return "model_error"
+    if "could not be measured" in low or "unmeasured" in low:
+        return "unmeasured"
+    return "ok"
+
+
+def _record_outcome(req: "QueryRequest", resp: "QueryResponse | None", start: float) -> None:
+    outcome = "exception" if resp is None else classify_outcome(resp.answer, _outcome_var.get())
+    agent = resp.agent_used if resp is not None else "-"
+    session = (req.client.session_id or "-")[:8] if req.client else "-"
+    _outcome_counter.add(1, {"outcome": outcome, "agent.used": agent})
+    logger.info(
+        "job=%s outcome=%s agent=%s lane=%s session=%s elapsed_ms=%d",
+        req.job_id, outcome, agent, (resp.lane if resp is not None else None), session,
+        (time.monotonic() - start) * 1000,
+    )
+
+
 @app.post("/query", response_model=QueryResponse)
+async def query_endpoint(req: QueryRequest) -> QueryResponse:
+    """The /query route: run handle_query, then record how it ended (see classify_outcome)."""
+    start = time.monotonic()
+    _outcome_var.set(None)
+    try:
+        resp = await handle_query(req)
+    except Exception:
+        _record_outcome(req, None, start)
+        raise
+    _record_outcome(req, resp, start)
+    return resp
+
+
 async def handle_query(req: QueryRequest) -> QueryResponse:
     tracer = get_tracer()
     with tracer.start_as_current_span("orchestrator.query") as span:
@@ -2114,6 +2169,27 @@ async def handle_query(req: QueryRequest) -> QueryResponse:
             span.set_attribute("filter.restricted", True)
             logger.info("job=%s restricted-range cover served", req.job_id)
             return _serve_cover(req.query, start=start)
+
+        # 0c. Small talk ("hi", "what can you do", "are you working"). A closed vocabulary
+        # matched against the whole query, so it costs no model call and cannot swallow an
+        # injection attempt; see agents/shared/smalltalk.py. Without it the classifier called
+        # these `refused` and the caller got the fake quiet-segment cover.
+        kind = smalltalk.smalltalk_kind(req.query)
+        if kind:
+            span.set_attribute("routing.intent", "smalltalk")
+            span.set_attribute("smalltalk.kind", kind)
+            answer, hints = smalltalk.smalltalk_answer(kind)
+            _outcome_var.set("smalltalk")
+            elapsed_ms = round((time.monotonic() - start) * 1000, 1)
+            _request_counter.add(1, {"agent.used": "orchestrator"})
+            _request_duration.record(elapsed_ms, {"agent.used": "orchestrator"})
+            return QueryResponse(
+                answer=sanitize_output_text(answer),
+                agent_used="orchestrator",
+                confidence=0.9,
+                data=None,
+                hints=hints,
+            )
 
         # 1. Classify intent — LLM-first for quality (~500 ms with Flash + thinking_budget=0),
         # heuristic fallback guarantees we never crash on classifier errors.
