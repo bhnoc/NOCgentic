@@ -178,6 +178,51 @@ Full write-up: [`docs/llm/lane-mode.md`](docs/llm/lane-mode.md).
 
 ---
 
+## AQLight (the local model)
+
+AQLight is the model behind the local lane. It is
+[Qwen2.5-Coder-7B-Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct)
+fine-tuned with LoRA (merged into the base) to turn a plain-English question into **one
+Athena (Trino) SQL query** over Corelight/Zeek logs. The weights are public and Apache-2.0:
+
+| Repo | Contents |
+|---|---|
+| [`bhnoc/AQLight`](https://huggingface.co/bhnoc/AQLight) | merged bf16 safetensors (4 shards, about 15 GB), tokenizer and config, `system_prompt.txt`, model card, LICENSE |
+| [`bhnoc/AQLight-GGUF`](https://huggingface.co/bhnoc/AQLight-GGUF) | `AQLight-v4.4-q4_k_m.gguf` (4,683,073,472 bytes, the file the show box serves, sha256 `96e4c2e7…ab34`), `Modelfile`, `system_prompt.txt`, `SHA256SUMS` |
+| [`bhnoc/AQLight-LoRA`](https://huggingface.co/bhnoc/AQLight-LoRA) | `adapter_model.safetensors` and `adapter_config.json` (points at the bf16 Qwen base) |
+
+Safetensors and GGUF only: no pickle files. Training data and the eval harness are not
+published.
+
+```bash
+hf download bhnoc/AQLight-GGUF AQLight-v4.4-q4_k_m.gguf SHA256SUMS --local-dir aqlight
+(cd aqlight && sha256sum -c SHA256SUMS)
+llama-server -m aqlight/AQLight-v4.4-q4_k_m.gguf --host 0.0.0.0 --port 8080 \
+  -ngl 99 -c 32768 --parallel 2 --alias AQLight
+```
+
+- **The schema must be in the prompt.** AQLight was trained with the full table schema
+  (about 8.2k tokens) in the system prompt of every example and reads column names from
+  it. The published `system_prompt.txt` is that prompt. NOCgentic does not send it: the
+  athena-hunter sends its own `SQL_GEN_PROMPT`, which at boot is compared with the live
+  Glue catalog and corrected where they disagree (drift is logged and counted as
+  `bhnoc.athena_hunter.prompt_drift`).
+- **How the box runs it:** `aqlight.service` (systemd, `Restart=always`) serves the GGUF
+  with llama.cpp on port 8080. The containers reach it through `LOCAL_LLM_BASE_URL` and
+  `LOCAL_LLM_MODEL=AQLight`. If it is down the local lane loses; it never falls back to
+  the cloud.
+- **What was measured:** on a held-out set, 46 of 48 queries (95%) pass Athena `EXPLAIN`.
+  That means the SQL runs on the catalog, not that the answer is right. Accuracy and
+  latency against Gemini are in [`docs/llm/lane-race.md`](docs/llm/lane-race.md).
+- **Treat its SQL as untrusted.** Every query goes through `sanitize_sql` before it reaches
+  Athena: one SELECT, no UNION, no catalog or cross-database access, and IP-scope checks.
+  A repair step retries a query once when it names a column the table does not have.
+
+Integration notes, environment variables and gotchas:
+[`docs/llm/AQLight-integration.md`](docs/llm/AQLight-integration.md).
+
+---
+
 ## Response cache (Redis)
 
 A question somebody already asked comes back without re-running the pipeline. Booth
