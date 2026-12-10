@@ -25,13 +25,12 @@ http {
     # which forces re-resolution via the docker DNS on every request
     # (cached for `valid=10s`).
 
-    # ---- Origin protection for the CloudFront alias (ngremote.bhnoc.com) ----
-    # Clients on the Black Hat / operator allow-list reach us directly and are
-    # trusted by source IP. Everyone else arrives via CloudFront, whose whole
-    # origin-facing IP range is allowed to :443 by a security group — and that
-    # range is SHARED BY EVERY AWS CUSTOMER. So a request from it must also
-    # present the shared secret to prove it came through OUR distribution.
-    # Without this check, anyone's distribution can reach this origin.
+    # ---- Public ng.bhnoc.com + origin protection for other aliases ----
+    # ng.bhnoc.com is intentionally public. Other hostnames, including the
+    # CloudFront alias, must either come from a trusted direct source IP or
+    # present ORIGIN_SECRET. CloudFront origin-facing ranges are shared by every
+    # AWS customer, so the header proves the request came through our
+    # distribution rather than someone else's.
     geo $direct_trusted {
         default 0;
         69.8.253.0/24     1;  # Black Hat USA
@@ -59,6 +58,11 @@ http {
         "0:__ORIGIN_SECRET__"      0;  # untrusted source — must present the secret
     }
 
+    map $host $public_web_host {
+        default        0;
+        ng.bhnoc.com   1;
+    }
+
     # ---- Origin-lock exemption: the Manifold webhook receiver ----
     # Manifold's control plane is SaaS. It is neither an allow-listed source IP
     # nor able to present ORIGIN_SECRET, so the lock above would 403 it. For
@@ -71,11 +75,12 @@ http {
         "~^/api/v1/manifold/webhook/?$"  1;
     }
 
-    map "$origin_denied:$origin_lock_exempt" $edge_denied {
+    map "$public_web_host:$origin_denied:$origin_lock_exempt" $edge_denied {
         default   1;
-        "0:0"     0;  # passed the origin lock normally
-        "0:1"     0;  # passed, and on an exempt path
-        "1:1"     0;  # failed the lock, but the path is exempt (bearer-authed)
+        "~^1:"    0;  # public host — ng.bhnoc.com is open to the world
+        "0:0:0"   0;  # passed the origin lock normally
+        "0:0:1"   0;  # passed, and on an exempt path
+        "0:1:1"   0;  # failed the lock, but the path is exempt (bearer-authed)
     }
 
     # Redirect HTTP -> HTTPS
