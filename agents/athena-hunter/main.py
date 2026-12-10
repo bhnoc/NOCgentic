@@ -21,6 +21,7 @@ import os
 import re
 import sys
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +60,7 @@ from athena_client import (  # noqa: E402
     query_ssl,
     query_top_talkers,
 )
+from catalog import live_columns  # noqa: E402
 
 # Initialize OTel tracing + metrics → Manifold
 init_telemetry(service_name="bhnocgentic-athena-hunter")
@@ -81,6 +83,13 @@ _athena_bytes_scanned = _meter.create_histogram(
 )
 _athena_cache_hit_counter = _meter.create_counter(
     "bhnoc.athena_hunter.cache_hits", description="Queries served from the result cache"
+)
+_prompt_drift_counter = _meter.create_counter(
+    "bhnoc.athena_hunter.prompt_drift",
+    description="Times the static SQL prompt was found to disagree with the live catalog",
+)
+_sql_repair_counter = _meter.create_counter(
+    "bhnoc.athena_hunter.sql_repairs", description="Failed-column SQL repair attempts, by outcome"
 )
 
 # ---------------------------------------------------------------------------
@@ -827,12 +836,169 @@ SQL_GEN_PROMPT = (
     "(some alert sources, e.g. anomaly detections, don't populate a source host), "
     "and `NOT IN` against a subquery containing any NULL silently returns ZERO "
     "rows for every candidate regardless of the true answer. `NOT EXISTS` is "
-    "null-safe and does not have this failure mode.\n\n"
+    "null-safe and does not have this failure mode.\n"
+    "6. UNION and UNION ALL are rejected by the query checker. To rank or count a host "
+    "across BOTH ends of a connection (busiest IPs, most-contacted hosts) unpivot the two "
+    "columns instead: `FROM conn CROSS JOIN UNNEST(ARRAY[id_orig_h, id_resp_h]) AS t(ip)` "
+    "then `GROUP BY t.ip`.\n"
+    "7. 'How many devices / endpoints / hosts are on the network' and 'list the visible "
+    "IPs' are inventory questions: use entity_context (one row per host per day, NO ts "
+    "column, filter on dt only), e.g. `SELECT COUNT(DISTINCT ip) AS devices FROM "
+    "entity_context WHERE dt IN (<today's partitions>)`. Do not build them from conn.\n\n"
     "Generate 1-3 SQL queries to answer the analyst's question. "
     "Return ONLY a JSON array of SQL strings:\n"
     '[\"SELECT ...\", \"SELECT ...\"]\n'
     "No markdown, no explanation."
 )
+
+# ---------------------------------------------------------------------------
+# The prompt versus the live catalog
+# ---------------------------------------------------------------------------
+#
+# SQL_GEN_PROMPT documents every table by hand, and the catalog moves underneath it: a new
+# show builds a new database, a Lambda build serves a table under another name
+# (`asset_classification_derived` when a raw sensor log owns `asset_classification`), a column
+# is renamed. On the Europe 2026 catalog that cost about one answer in four: the prompt said
+# asset_classification has hostname/last_seen/network_name, the live table has none of them,
+# and every "how many devices" question died COLUMN_NOT_FOUND.
+#
+# The static prompt stays the default, and for a catalog it matches nothing changes. When the
+# live catalog (agents/shared/catalog.py, read from Glue) disagrees, the prompt is corrected
+# for this process and the disagreement is logged and counted, so the fix to the static text
+# is visible instead of silent.
+
+_RE_DOC_BULLET = re.compile(r"^- ([a-z_][a-z0-9_]*): (.*?)(?=\n- |\n\n)", re.S | re.M)
+_RE_COL_NAME = re.compile(r"[a-z_][a-z0-9_]*")
+_RE_ASSET_BULLET = re.compile(r"- asset_classification: .*?(?=\n- known_devices:)", re.S)
+_KNOWN_USERS_DOC = "user_ (NOTE the trailing underscore, `user` is reserved), "
+_HOST_KEYED_DOC = "entity_context, asset_classification, device_links  -> ip"
+_PROMPT_TAIL_MARKER = "Generate 1-3 SQL queries to answer"
+
+
+def documented_columns(prompt: str) -> dict[str, list[str]]:
+    """table -> the columns the VERIFIED COLUMNS block claims it has.
+
+    Reads each bullet's leading comma list and stops at the first '(' or sentence end, so a
+    parenthetical note is never mistaken for a column. That under-reads a bullet (it can miss
+    columns listed after a note) but cannot invent one, which is the safe direction here.
+    """
+    start = prompt.find("VERIFIED COLUMNS per table")
+    if start < 0:
+        return {}
+    out: dict[str, list[str]] = {}
+    for m in _RE_DOC_BULLET.finditer(prompt, start):
+        head = re.split(r"\(|\. ", m.group(2), maxsplit=1)[0]
+        out[m.group(1)] = [t for t in (p.strip() for p in head.split(",")) if _RE_COL_NAME.fullmatch(t)]
+    return out
+
+
+def find_prompt_drift(
+    prompt: str, live: dict[str, frozenset[str]],
+) -> tuple[list[str], dict[str, list[str]]]:
+    """(documented tables absent from the catalog, table -> documented columns it lacks)."""
+    absent: list[str] = []
+    stale: dict[str, list[str]] = {}
+    for table, cols in documented_columns(prompt).items():
+        have = live.get(table)
+        if have is None:
+            absent.append(table)
+            continue
+        missing = [c for c in cols if c not in have]
+        if missing:
+            stale[table] = missing
+    return absent, stale
+
+
+def _reconcile(documented: list[str], have: frozenset[str]) -> list[str]:
+    """Documented order first (it reads better), then any live column the prompt never named."""
+    keep = [c for c in documented if c in have]
+    return keep + sorted(have - set(keep))
+
+
+def _adapt_asset_inventory(prompt: str, live: dict[str, frozenset[str]]) -> str:
+    """Re-point the device-inventory documentation when a raw sensor log owns the plain name.
+
+    The Lambda serves its derived inventory as `asset_classification_derived` in that case
+    (athena_refresh_lambda_v6.derived_stable_name). The plain `asset_classification` is then
+    the sensor's own log: ip/mac/type_name/brand/model/serial/os_*, no hostname.
+    """
+    plain = live.get("asset_classification")
+    derived = live.get("asset_classification_derived")
+    if not derived or (plain is not None and "hostname" in plain):
+        return prompt
+    m = _RE_ASSET_BULLET.search(prompt)
+    if not m:
+        return prompt
+    _, sep, rest = m.group(0).partition(" (device inventory")
+    if not sep:
+        return prompt
+    doc_cols = documented_columns(prompt).get("asset_classification", [])
+    new = "- asset_classification_derived: " + ", ".join(_reconcile(doc_cols, derived)) + sep + rest
+    if plain is not None:
+        new += (
+            "\n- asset_classification: " + ", ".join(sorted(plain)) + " (the SENSOR'S OWN raw "
+            "classification log. It has NO hostname, org_name, first_seen/last_seen or traffic "
+            "columns: for 'what/whose device is this' and for counting devices use "
+            "asset_classification_derived or entity_context. Use this one for the sensor's own "
+            "type_name, brand, model, serial and os_ver.)"
+        )
+    out = prompt[:m.start()] + new + prompt[m.end():]
+    return out.replace(
+        _HOST_KEYED_DOC,
+        "entity_context, asset_classification_derived, asset_classification, device_links  -> ip",
+    )
+
+
+def _adapt_known_users(prompt: str, live: dict[str, frozenset[str]]) -> str:
+    """known_users names the account column `user_` or `user` depending on how it was built."""
+    ku = live.get("known_users")
+    if ku and "user" in ku and "user_" not in ku:
+        return prompt.replace(_KNOWN_USERS_DOC, "user (the account name; no trailing underscore on this catalog), ", 1)
+    return prompt
+
+
+def render_sql_gen_prompt(live: dict[str, frozenset[str]] | None) -> str:
+    """SQL_GEN_PROMPT corrected against the live catalog; the static text when there is none."""
+    if not live:
+        return SQL_GEN_PROMPT
+    prompt = _adapt_known_users(_adapt_asset_inventory(SQL_GEN_PROMPT, live), live)
+    absent, stale = find_prompt_drift(prompt, live)
+    if not absent and not stale:
+        return prompt
+    lines = ["LIVE CATALOG CORRECTIONS (read from the database just now; these OVERRIDE the lists above):\n"]
+    lines += [f"- {t}: does NOT exist in this database. Do not query it.\n" for t in absent]
+    lines += [f"- {t}: {', '.join(sorted(live[t]))} (these are ALL its columns)\n" for t in stale]
+    section = "".join(lines) + "\n"
+    i = prompt.rfind(_PROMPT_TAIL_MARKER)
+    # Before the closing "return ONLY a JSON array" instruction, so that stays the last word.
+    return prompt + "\n" + section if i < 0 else prompt[:i] + section + prompt[i:]
+
+
+_prompt_memo: tuple[dict[str, frozenset[str]] | None, str] | None = None
+
+
+async def current_sql_prompt() -> str:
+    """The prompt to send now: rendered once per catalog snapshot, drift logged once."""
+    global _prompt_memo
+    live = await live_columns()
+    if _prompt_memo is not None and _prompt_memo[0] is live:
+        return _prompt_memo[1]
+    prompt = render_sql_gen_prompt(live)
+    _prompt_memo = (live, prompt)
+    if live is None:
+        logger.warning("live catalog unreadable; using the static SQL_GEN_PROMPT unchecked")
+        return prompt
+    absent, stale = find_prompt_drift(SQL_GEN_PROMPT, live)
+    if absent or stale:
+        _prompt_drift_counter.add(len(absent) + len(stale))
+        logger.warning(
+            "SQL_GEN_PROMPT disagrees with the live catalog %s; corrected for this process. "
+            "documented-but-absent tables=%s documented-but-missing columns=%s",
+            ATHENA_DATABASE, absent, stale,
+        )
+    else:
+        logger.info("SQL_GEN_PROMPT matches the live catalog %s", ATHENA_DATABASE)
+    return prompt
 
 
 async def generate_sql(
@@ -947,7 +1113,7 @@ async def generate_sql(
                 # budget (512) instead of unbounded dynamic, so thinking can't starve
                 # output; (2) 4096 output tokens to match the synthesis call. This is a
                 # pure structured-output step — it needs little thinking, lots of room.
-                system_prompt=SQL_GEN_PROMPT,
+                system_prompt=await current_sql_prompt(),
                 user_content=user_content,
                 max_tokens=4096,
                 temperature=0.0,
@@ -1249,6 +1415,87 @@ def _scrub_engine_error(error: str) -> str:
 # Athena data gathering
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# One-shot repair of a query that named a column the table does not have
+# ---------------------------------------------------------------------------
+#
+# The model reaches for a plausible column (`hostname`, `ts`, `last_seen`) on a table that
+# lacks it. The error names the exact column, and the live catalog says what the table really
+# has, so the failure is recoverable: hand both back once. One attempt only, and only for
+# COLUMN_NOT_FOUND: every other failure (scope rejections, syntax, timeouts) is not a
+# column-name problem and a second guess would not fix it.
+#
+# The repaired SQL goes through execute_custom_sql() like any other, so sanitize_sql, the
+# scope check and the excluded-destination wrapping all apply to it. Nothing here widens
+# what a query may touch.
+
+_RE_COLUMN_NOT_FOUND = re.compile(r"COLUMN_NOT_FOUND.*?Column '([^']+)' cannot be resolved", re.I | re.S)
+
+_REPAIR_SYSTEM_PROMPT = (
+    "You repair ONE failed Amazon Athena (Trino) SQL query over Corelight/Zeek tables.\n"
+    "It failed because it used a column that does not exist on a table. Rewrite it so it "
+    "answers the same question using ONLY the columns listed under TABLES, which are ALL the "
+    "columns that exist.\n"
+    "Rules:\n"
+    "- Keep the analyst's intent, every IP / domain literal, the dt partition filter and the LIMIT.\n"
+    "- A predicate or select item on the missing column must be replaced by the real column "
+    "that means the same thing (for example last_seen instead of ts on a one-row-per-host "
+    "table), or dropped when no real column means that.\n"
+    "- No database name, no UNION, no comments, one statement.\n"
+    'Return ONLY a JSON array holding the one repaired SQL string: ["SELECT ..."]. '
+    "No markdown, no explanation."
+)
+
+
+def missing_column_from_error(error: str) -> str | None:
+    """The column an Athena COLUMN_NOT_FOUND error names, else None."""
+    m = _RE_COLUMN_NOT_FOUND.search(error)
+    return m.group(1).lower() if m else None
+
+
+async def repair_sql(query: str, sql: str, error: str, lane: str | None) -> str | None:
+    """A corrected query for a COLUMN_NOT_FOUND failure, or None when it cannot be repaired."""
+    col = missing_column_from_error(error)
+    if col is None:
+        return None
+    live = await live_columns()
+    tables = list(dict.fromkeys(t.lower() for t in _RE_TABLE_REF.findall(sql)))
+    known = {t: live[t] for t in tables if live and t in live}
+    if not known:
+        _sql_repair_counter.add(1, {"outcome": "skipped"})
+        return None
+    facts = "\n".join(f"- {t}: {', '.join(sorted(cols))}" for t, cols in known.items())
+    try:
+        raw = await llm_complete(
+            system_prompt=_REPAIR_SYSTEM_PROMPT,
+            user_content=(
+                f"Analyst question: {query}\n\nFailed SQL:\n{sql}\n\n"
+                f"Error: {error}\n\nTABLES:\n{facts}\n"
+            ),
+            max_tokens=2048,
+            temperature=0.0,
+            thinking_budget=256,
+            provider=SQLGEN_PROVIDER or None,
+            model=SQLGEN_MODEL or None,
+            lane=lane,
+            role="sqlgen",
+        )
+    except RuntimeError as exc:
+        logger.warning("SQL repair LLM call failed: %s", exc)
+        _sql_repair_counter.add(1, {"outcome": "skipped"})
+        return None
+    parsed = _parse_sql_response(raw)
+    if not parsed:
+        _sql_repair_counter.add(1, {"outcome": "skipped"})
+        return None
+    fixed = _fix_column_synonyms(_fix_endpoint_prefix(_RE_DB_QUALIFIER.sub(r"\1\2", parsed[0]))).strip()
+    # A "repair" that still names the missing column, or changed nothing, would just fail again.
+    if fixed == sql.strip() or re.search(rf"(?i)\b{re.escape(col)}\b", fixed):
+        _sql_repair_counter.add(1, {"outcome": "skipped"})
+        return None
+    return fixed
+
+
 async def gather_athena_context(
     iocs: list[str], query: str, lane: str | None = None,
 ) -> dict[str, Any]:
@@ -1288,36 +1535,51 @@ async def gather_athena_context(
                 # Agent → Tool INVOKES and Tool → Resource ACCESSES graph edges.
                 set_tool_span(qspan, name="athena.query", input_value=sql)
                 set_tool_resource(qspan, db_system="athena", db_name=ATHENA_DATABASE)
-                try:
-                    rows, meta = await execute_custom_sql(sql)
-                    qspan.set_attribute("sql.row_count", len(rows))
-                    qspan.set_attribute("output.value", f"{len(rows)} rows")
-                    qspan.set_attribute("sql.execution_time_ms", meta["execution_time_ms"])
-                    qspan.set_attribute("sql.data_scanned_mb", meta["data_scanned_mb"])
+                attempt_sql = sql
+                first_error = ""
+                for attempt in (0, 1):
+                    try:
+                        rows, meta = await execute_custom_sql(attempt_sql)
+                        qspan.set_attribute("sql.row_count", len(rows))
+                        qspan.set_attribute("output.value", f"{len(rows)} rows")
+                        qspan.set_attribute("sql.execution_time_ms", meta["execution_time_ms"])
+                        qspan.set_attribute("sql.data_scanned_mb", meta["data_scanned_mb"])
 
-                    # A cache hit did no Athena work: recording its (replayed) cold
-                    # timings and byte count again would double-count the original
-                    # query and make the latency histogram and spend look worse than
-                    # reality. Count the hit separately instead.
-                    if meta.get("cached"):
-                        _athena_cache_hit_counter.add(1)
-                    else:
-                        _athena_query_counter.add(1)
-                        _athena_query_duration.record(meta["execution_time_ms"])
-                        _athena_bytes_scanned.record(meta["data_scanned_bytes"])
+                        # A cache hit did no Athena work: recording its (replayed) cold
+                        # timings and byte count again would double-count the original
+                        # query and make the latency histogram and spend look worse than
+                        # reality. Count the hit separately instead.
+                        if meta.get("cached"):
+                            _athena_cache_hit_counter.add(1)
+                        else:
+                            _athena_query_counter.add(1)
+                            _athena_query_duration.record(meta["execution_time_ms"])
+                            _athena_bytes_scanned.record(meta["data_scanned_bytes"])
 
-                    logger.info(
-                        "Athena query %d: %d rows, %dms, %.1fMB scanned",
-                        i, len(rows), meta["execution_time_ms"], meta["data_scanned_mb"],
-                    )
-                    return {"sql": sql, "rows": rows, "meta": meta}
-                except Exception as exc:
-                    # Full, unscrubbed exception on the span/log for operators —
-                    # only the copy that reaches the LLM (and from there the
-                    # user-facing answer and hints) gets the schema name scrubbed.
-                    qspan.set_attribute("error", str(exc))
-                    logger.warning("Athena query %d failed: %s", i, exc)
-                    return {"sql": sql, "error": _scrub_engine_error(str(exc))}
+                        logger.info(
+                            "Athena query %d: %d rows, %dms, %.1fMB scanned",
+                            i, len(rows), meta["execution_time_ms"], meta["data_scanned_mb"],
+                        )
+                        if attempt:
+                            _sql_repair_counter.add(1, {"outcome": "recovered"})
+                            qspan.set_attribute("sql.repaired", True)
+                            logger.info("Athena query %d recovered by column repair", i)
+                        return {"sql": attempt_sql, "rows": rows, "meta": meta}
+                    except Exception as exc:
+                        # Full, unscrubbed exception on the span/log for operators —
+                        # only the copy that reaches the LLM (and from there the
+                        # user-facing answer and hints) gets the schema name scrubbed.
+                        qspan.set_attribute("error", str(exc))
+                        logger.warning("Athena query %d failed: %s", i, exc)
+                        if attempt:
+                            _sql_repair_counter.add(1, {"outcome": "failed"})
+                            break
+                        first_error = _scrub_engine_error(str(exc))
+                        fixed = await repair_sql(query, sql, first_error, lane)
+                        if fixed is None:
+                            break
+                        attempt_sql = fixed
+                return {"sql": sql, "error": first_error}
 
         results = await asyncio.gather(*[_run_one(i, sql) for i, sql in enumerate(sql_queries)])
         for res in results:
@@ -1567,7 +1829,11 @@ async def llm_analyze(
         # the local/AQLight lane) can still violate it. Override rather than
         # trust the model here, since this is a live-caught fabrication class.
         if context.get("errors") and not context.get("query_results"):
-            answer = "The lookup for this query could not be completed."
+            answer = (
+                "The lookup for this query could not be completed, so nothing here is a finding "
+                "either way. Try narrowing it to one host, port or time window, or name a "
+                "specific IP address or domain."
+            )
             confidence = min(confidence, 0.2)
 
         return answer, confidence
@@ -1577,7 +1843,16 @@ async def llm_analyze(
 # FastAPI app
 # ---------------------------------------------------------------------------
 
-app = FastAPI(title="NOCgentic Athena Hunter", version="0.1.0")
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    """Compare the prompt to the live catalog at boot so drift shows in the first log lines."""
+    await current_sql_prompt()
+    yield
+
+
+app = FastAPI(title="NOCgentic Athena Hunter", version="0.1.0", lifespan=_lifespan)
+
+
 instrument_fastapi_app(app)
 
 
